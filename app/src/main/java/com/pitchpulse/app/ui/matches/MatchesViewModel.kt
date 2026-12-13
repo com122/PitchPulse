@@ -1,19 +1,22 @@
 package com.pitchpulse.app.ui.matches
 
 import android.graphics.Bitmap
-import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.pitchpulse.app.data.local.LiveSessionEntity
 import com.pitchpulse.app.data.model.MatchRecord
 import com.pitchpulse.app.data.model.PitchConfig
 import com.pitchpulse.app.data.model.PlayerPosition
 import com.pitchpulse.app.data.repository.ImportRepository
 import com.pitchpulse.app.data.repository.ImportResult
+import com.pitchpulse.app.data.repository.LiveSessionRepository
+import com.pitchpulse.app.data.repository.WearBridge
 import com.pitchpulse.app.data.repository.MatchRepository
 import com.pitchpulse.app.data.repository.PitchRepository
 import com.pitchpulse.app.data.repository.ThumbnailRepository
 import com.pitchpulse.app.data.settings.SettingsRepository
 import com.pitchpulse.app.util.Formatters
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -33,6 +36,7 @@ data class SeasonOverview(
 data class MatchesUiState(
     val loading: Boolean = true,
     val matches: List<MatchRecord> = emptyList(),
+    val pendingMatches: List<LiveSessionEntity> = emptyList(),
     val pitches: List<PitchConfig> = emptyList(),
     val overview: SeasonOverview = SeasonOverview(),
     val busyMessage: String? = null,
@@ -49,6 +53,8 @@ class MatchesViewModel(
     private val importRepository: ImportRepository,
     private val thumbnails: ThumbnailRepository,
     private val settingsRepository: SettingsRepository,
+    private val liveSessionRepository: LiveSessionRepository,
+    private val wearBridge: WearBridge,
 ) : ViewModel() {
 
     private val busy = MutableStateFlow<String?>(null)
@@ -56,15 +62,18 @@ class MatchesViewModel(
     val events = _events.receiveAsFlow()
 
     val thumbnailVersion: StateFlow<Int> = thumbnails.version
+    val watchLive = wearBridge.live
 
     val state: StateFlow<MatchesUiState> = combine(
         matchRepository.observeMatches(),
         pitchRepository.observePitches(),
+        liveSessionRepository.observePendingImport(),
         busy,
-    ) { matches, pitches, busyMsg ->
+    ) { matches, pitches, pendingMatches, busyMsg ->
         MatchesUiState(
             loading = false,
             matches = matches,
+            pendingMatches = pendingMatches,
             pitches = pitches,
             overview = overviewOf(matches),
             busyMessage = busyMsg,
@@ -81,9 +90,21 @@ class MatchesViewModel(
         )
     }
 
-    suspend fun thumbnail(match: MatchRecord): Bitmap? {
-        val pitch = match.pitchId?.let { pitchRepository.getPitch(it) }
-        return runCatching { thumbnails.get(match.id, pitch, settingsRepository.current()) }.getOrNull()
+    fun peekThumbnail(match: MatchRecord): Bitmap? =
+        thumbnails.peek(match.id, match.swapSecondHalf, match.invertAttackDirection, match.attackSections)
+
+    suspend fun thumbnail(match: MatchRecord, pitch: PitchConfig? = null): Bitmap? {
+        val resolvedPitch = pitch ?: match.pitchId?.let { pitchRepository.getPitch(it) }
+        return runCatching {
+            thumbnails.get(
+                matchId = match.id,
+                pitch = resolvedPitch,
+                settings = settingsRepository.current(),
+                swapSecondHalf = match.swapSecondHalf,
+                invertAttackDirection = match.invertAttackDirection,
+                attackSections = match.attackSections,
+            )
+        }.getOrNull()
     }
 
     fun simulate(pitchId: String, position: PlayerPosition, kind: ImportRepository.SimulationKind) =
@@ -91,8 +112,18 @@ class MatchesViewModel(
             importRepository.simulate(pitchId, position, kind)
         }
 
-    fun import(uri: Uri) = runImport("正在解析并分析轨迹文件…") {
-        importRepository.importUri(uri)
+    fun publishPitch(pitch: PitchConfig, sessionId: String?) = wearBridge.publishPitch(pitch, sessionId)
+
+    fun dismissPendingMatch(id: String) {
+        viewModelScope.launch {
+            try {
+                liveSessionRepository.dismissPending(id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _events.send(MatchesEvent.Message("暂时无法删除这条计时记录，请重试"))
+            }
+        }
     }
 
     private fun runImport(message: String, block: suspend () -> ImportResult) {
@@ -102,8 +133,11 @@ class MatchesViewModel(
             try {
                 val r = block()
                 val extra = buildString {
-                    if (r.pitchAutoCreated) append("，已根据轨迹自动创建球场「${r.pitch.name}」")
-                    else append("，匹配球场「${r.pitch.name}」")
+                    r.pitch?.let { pitch ->
+                        if (r.pitchAutoCreated) append("，已根据轨迹自动创建球场「${pitch.name}」")
+                        else append("，匹配球场「${pitch.name}」")
+                    }
+                    if (r.calibratedMaxHr != null) append("，已按实测峰值自动校准最大心率至 ${r.calibratedMaxHr} bpm")
                     if (r.skippedLines > 0) append("，跳过 ${r.skippedLines} 行无效数据")
                 }
                 _events.send(MatchesEvent.Message("入库成功：${Formatters.km(r.stats.totalDistanceMeters)} km$extra"))

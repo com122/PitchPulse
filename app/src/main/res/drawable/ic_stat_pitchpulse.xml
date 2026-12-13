@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Minimalist pitch outline (cut out on bottom-left for soccer ball) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.7"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M4.5,11.5 L4.5,5 C4.5,4.2 5.2,3.5 6,3.5 L19.5,3.5 C20.3,3.5 21,4.2 21,5 L21,19 C21,19.8 20.3,20.5 19.5,20.5 L12.5,20.5" />
+    <!-- Penalty area & semicircle -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M21,7.5 L16,7.5 L16,16.5 L21,16.5 M21,10 L18.8,10 L18.8,14 L21,14 M16,10 A2.2,2.2 0 0,0 16,14" />
+    <!-- Bottom-left soccer ball silhouette -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M6.8,13.4 A3.8,3.8 0 1,0 6.8,21 A3.8,3.8 0 1,0 6.8,13.4 Z M6.8,15.4 L8.4,16.5 L7.8,18.4 L5.8,18.4 L5.2,16.5 Z" />
+</vector>

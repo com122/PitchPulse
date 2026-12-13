@@ -1,0 +1,888 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>PitchPulse</title>
+  <style>
+    :root {
+      /* Surface Palette (Obsidian Graphite + Subtle Studio Cool Tint) */
+      --bg-base: #060708;
+      --bg-base: oklch(0.105 0.004 165);
+      --bg-elevated: #0B0D0E;
+      --bg-elevated: oklch(0.145 0.005 165);
+      --bg-stripe: #111516;
+      --bg-stripe: oklch(0.18 0.006 165);
+      --bg-glass: rgba(7, 9, 10, 0.80);
+      --bg-glass-strong: rgba(11, 13, 14, 0.92);
+
+      /* Hairlines & Borders */
+      --hairline: rgba(242, 246, 244, 0.10);
+      --hairline: oklch(0.96 0.005 165 / 0.10);
+      --hairline-strong: rgba(242, 246, 244, 0.20);
+      --hairline-strong: oklch(0.96 0.005 165 / 0.20);
+      --hairline-emerald: rgba(46, 229, 133, 0.36);
+
+      /* Typography Colors */
+      --text-primary: #F5F7F6;
+      --text-primary: oklch(0.97 0.003 165);
+      --text-secondary: #A1ABA6;
+      --text-secondary: oklch(0.73 0.008 165);
+      --text-muted: #6C7671;
+      --text-muted: oklch(0.54 0.008 165);
+
+      /* PitchPulse Thermal & Telemetry Accents */
+      --grass: #2EE585;
+      --grass-dim: #102B1C;
+      --amber: #FFD60A;
+      --orange: #FF9F0A;
+      --red: #FF453A;
+      --heart: #FF375F;
+      --cyan: #64D2FF;
+
+      /* Typography Families (Strictly NO Inter / Roboto) */
+      --font-display: 'Barlow Condensed', 'Space Grotesk', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      --font-sans: 'Space Grotesk', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      --font-mono: 'JetBrains Mono', 'Cascadia Code', 'Consolas', monospace;
+
+      /* Motion Curves (emil-design-eng: custom easing only, never default slow-start curves) */
+      --ease-out-quint: cubic-bezier(0.23, 1, 0.32, 1);
+      --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+      --ease-swift: cubic-bezier(0.2, 0.9, 0.3, 1);
+
+      /* Layout Metrics */
+      --nav-height: 64px;
+      --container-max: 1340px;
+      --gutter: clamp(18px, 3.6vw, 48px);
+      --radius-sm: 6px;
+      --radius-md: 12px;
+      --radius-lg: 18px;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { margin: 0; background: transparent; overflow: hidden; color: #f5f7f6; }
+    body { font-family: var(--font-sans); }
+    .tabular { font-variant-numeric: tabular-nums; }
+    #intro-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 1000;
+      display: grid;
+      place-items: center;
+      background: #050607;
+      overflow: hidden;
+      pointer-events: auto;
+      transition: opacity 420ms var(--ease-out-quint) 220ms;
+    }
+
+    #intro-overlay.is-exiting {
+      pointer-events: none;
+    }
+
+    #intro-overlay.is-hidden {
+      display: none;
+    }
+
+    #intro-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      transform: scale(1);
+      opacity: 1;
+      filter: blur(0px);
+      transition:
+        transform 640ms var(--ease-out-expo),
+        opacity 480ms var(--ease-out-quint),
+        filter 520ms var(--ease-out-expo);
+      will-change: transform, opacity, filter;
+    }
+
+    #intro-overlay.is-exiting #intro-canvas {
+      transform: scale(1.10);
+      opacity: 0;
+      filter: blur(6px);
+    }
+
+    .intro-shutter {
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 50.2%;
+      background: #050607;
+      z-index: 3;
+      pointer-events: none;
+      opacity: 0;
+      transition:
+        transform 640ms var(--ease-out-expo),
+        opacity 180ms var(--ease-out-quint);
+      will-change: transform;
+    }
+
+    .intro-shutter-top {
+      top: 0;
+      border-bottom: 1px solid rgba(245, 247, 246, 0.14);
+      transform: translateY(-100%);
+    }
+
+    .intro-shutter-bottom {
+      bottom: 0;
+      border-top: 1px solid rgba(245, 247, 246, 0.14);
+      transform: translateY(100%);
+    }
+
+    #intro-overlay.is-exiting .intro-shutter {
+      opacity: 1;
+    }
+
+    #intro-overlay.is-exiting .intro-shutter-top {
+      transform: translateY(-100%);
+      animation: shutter-open-top 640ms var(--ease-out-expo) forwards;
+    }
+
+    #intro-overlay.is-exiting .intro-shutter-bottom {
+      transform: translateY(100%);
+      animation: shutter-open-bottom 640ms var(--ease-out-expo) forwards;
+    }
+
+    @keyframes shutter-open-top {
+      0% { transform: translateY(0%); opacity: 0.92; }
+      100% { transform: translateY(-102%); opacity: 0; }
+    }
+
+    @keyframes shutter-open-bottom {
+      0% { transform: translateY(0%); opacity: 0.92; }
+      100% { transform: translateY(102%); opacity: 0; }
+    }
+
+    .intro-corner-marks {
+      position: absolute;
+      inset: clamp(18px, 3vw, 32px);
+      pointer-events: none;
+      z-index: 2;
+      opacity: 0.45;
+      transition: opacity 280ms var(--ease-out-quint);
+    }
+
+    #intro-overlay.is-exiting .intro-corner-marks {
+      opacity: 0;
+    }
+
+    .intro-mark {
+      position: absolute;
+      width: 14px;
+      height: 14px;
+      border-color: rgba(245, 247, 246, 0.36);
+      border-style: solid;
+      border-width: 0;
+    }
+
+    .intro-mark-tl { top: 0; left: 0; border-top-width: 1px; border-left-width: 1px; }
+    .intro-mark-tr { top: 0; right: 0; border-top-width: 1px; border-right-width: 1px; }
+    .intro-mark-bl { bottom: 0; left: 0; border-bottom-width: 1px; border-left-width: 1px; }
+    .intro-mark-br { bottom: 0; right: 0; border-bottom-width: 1px; border-right-width: 1px; }
+
+    .intro-stage {
+      position: relative;
+      z-index: 4;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      padding-inline: 24px;
+      pointer-events: none;
+      transform: translateY(0) scale(1);
+      opacity: 1;
+      transition:
+        transform 340ms var(--ease-out-quint),
+        opacity 320ms var(--ease-out-quint);
+      will-change: transform, opacity;
+    }
+
+    #intro-overlay.is-exiting .intro-stage {
+      opacity: 0;
+      transform: translateY(-16px) scale(0.98);
+    }
+
+    .intro-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 0.24em;
+      color: rgba(245, 247, 246, 0.56);
+      text-transform: uppercase;
+      margin-bottom: 14px;
+      opacity: 0;
+      transform: translateY(10px);
+      transition:
+        opacity 420ms var(--ease-out-expo),
+        transform 420ms var(--ease-out-expo);
+    }
+
+    .intro-kicker-dot {
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: var(--grass);
+    }
+
+    #intro-overlay.phase-type .intro-kicker {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .intro-wordmark {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-display);
+      font-size: clamp(2.8rem, 7.2vw, 5.4rem);
+      font-weight: 800;
+      line-height: 0.96;
+      letter-spacing: 0.34em;
+      text-transform: uppercase;
+      color: #F7F9F8;
+      overflow: hidden;
+      padding-inline: 8px;
+      transition: letter-spacing 680ms var(--ease-out-expo);
+    }
+
+    #intro-overlay.phase-type .intro-wordmark {
+      letter-spacing: 0.16em;
+    }
+
+    .intro-wordmark::after {
+      content: "";
+      position: absolute;
+      inset: -20% -35%;
+      background: linear-gradient(
+        112deg,
+        transparent 38%,
+        rgba(255, 255, 255, 0.48) 49%,
+        rgba(46, 229, 133, 0.22) 53%,
+        transparent 62%
+      );
+      transform: translateX(-115%);
+      pointer-events: none;
+    }
+
+    #intro-overlay.phase-sheen .intro-wordmark::after {
+      transform: translateX(115%);
+      transition: transform 760ms var(--ease-out-expo);
+    }
+
+    .intro-char {
+      display: inline-block;
+      opacity: 0;
+      transform: translateY(24px) scale(0.95);
+      filter: blur(8px);
+      transition:
+        opacity 540ms var(--ease-out-expo),
+        transform 540ms var(--ease-out-expo),
+        filter 540ms var(--ease-out-expo);
+      transition-delay: calc(var(--ci, 0) * 36ms);
+    }
+
+    #intro-overlay.phase-type .intro-char {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      filter: blur(0px);
+    }
+
+    .intro-rule {
+      width: min(260px, 62vw);
+      height: 1px;
+      margin: 18px 0 14px;
+      background: linear-gradient(90deg, transparent, rgba(245, 247, 246, 0.45), transparent);
+      transform-origin: center;
+      transform: scaleX(0.08);
+      opacity: 0;
+      transition:
+        transform 620ms var(--ease-out-expo) 120ms,
+        opacity 420ms var(--ease-out-quint) 120ms;
+    }
+
+    #intro-overlay.phase-type .intro-rule {
+      transform: scaleX(1);
+      opacity: 1;
+    }
+
+    .intro-sub {
+      font-size: 13px;
+      letter-spacing: 0.22em;
+      color: rgba(245, 247, 246, 0.64);
+      opacity: 0;
+      transform: translateY(8px);
+      transition:
+        opacity 480ms var(--ease-out-expo) 180ms,
+        transform 480ms var(--ease-out-expo) 180ms;
+    }
+
+    #intro-overlay.phase-type .intro-sub {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .intro-progress-wrap {
+      margin-top: 26px;
+      width: min(240px, 58vw);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      opacity: 0;
+      transition: opacity 360ms var(--ease-out-quint) 100ms;
+    }
+
+    #intro-overlay.phase-type .intro-progress-wrap {
+      opacity: 1;
+    }
+
+    .intro-bar-track {
+      flex: 1;
+      height: 1px;
+      background: rgba(245, 247, 246, 0.14);
+      overflow: hidden;
+    }
+
+    #intro-bar-fill {
+      width: 100%;
+      height: 100%;
+      background: linear-gradient(90deg, rgba(245, 247, 246, 0.65), #F7F9F8);
+      transform-origin: left center;
+      transform: scaleX(0);
+      will-change: transform;
+    }
+
+    .intro-pct {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      color: rgba(245, 247, 246, 0.62);
+      min-width: 28px;
+      text-align: right;
+    }
+
+    .intro-skip-btn {
+      position: fixed;
+      top: 24px;
+      right: var(--gutter);
+      z-index: 6;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      color: rgba(245, 247, 246, 0.62);
+      padding: 7px 13px;
+      border: 1px solid rgba(245, 247, 246, 0.14);
+      border-radius: 999px;
+      background: rgba(8, 10, 11, 0.68);
+      backdrop-filter: blur(8px);
+      transition:
+        color 180ms var(--ease-out-quint),
+        border-color 180ms var(--ease-out-quint),
+        transform 120ms var(--ease-out-quint);
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+      .intro-skip-btn:hover {
+        border-color: rgba(245, 247, 246, 0.34);
+        color: var(--text-primary);
+      }
+    }
+
+    .intro-skip-btn:active {
+      transform: scale(0.97);
+    }
+    #intro-overlay.is-exiting { background-color: transparent; }
+    #intro-overlay.is-exiting .intro-skip-btn { visibility: hidden; }
+    .intro-skip-btn { top: calc(12px + max(24px, env(safe-area-inset-top))); }
+    .intro-skip-btn:focus-visible { outline: 2px solid var(--grass); outline-offset: 3px; }
+    @media (max-width: 440px) {
+      .intro-wordmark { font-size: clamp(2.2rem, 10vw, 3.6rem); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #intro-overlay { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div id="intro-overlay" role="dialog" aria-label="PitchPulse 开场动画">
+    <canvas id="intro-canvas" aria-hidden="true"></canvas>
+
+    <div class="intro-shutter intro-shutter-top" aria-hidden="true"></div>
+    <div class="intro-shutter intro-shutter-bottom" aria-hidden="true"></div>
+
+    <div class="intro-corner-marks" aria-hidden="true">
+      <span class="intro-mark intro-mark-tl"></span>
+      <span class="intro-mark intro-mark-tr"></span>
+      <span class="intro-mark intro-mark-bl"></span>
+      <span class="intro-mark intro-mark-br"></span>
+    </div>
+
+    <button type="button" class="intro-skip-btn" id="intro-skip-btn">跳过</button>
+
+    <div class="intro-stage">
+      <div class="intro-kicker">
+        <span class="intro-kicker-dot" aria-hidden="true"></span>
+        <span>SPATIAL TELEMETRY ENGINE</span>
+      </div>
+
+      <div class="intro-wordmark" aria-label="PITCHPULSE">
+        <span class="intro-char" style="--ci:0">P</span>
+        <span class="intro-char" style="--ci:1">I</span>
+        <span class="intro-char" style="--ci:2">T</span>
+        <span class="intro-char" style="--ci:3">C</span>
+        <span class="intro-char" style="--ci:4">H</span>
+        <span class="intro-char" style="--ci:5">P</span>
+        <span class="intro-char" style="--ci:6">U</span>
+        <span class="intro-char" style="--ci:7">L</span>
+        <span class="intro-char" style="--ci:8">S</span>
+        <span class="intro-char" style="--ci:9">E</span>
+      </div>
+
+      <div class="intro-rule" aria-hidden="true"></div>
+      <div class="intro-sub">足球空间热区与赛后体能分析</div>
+
+      <div class="intro-progress-wrap">
+        <div class="intro-bar-track">
+          <div id="intro-bar-fill"></div>
+        </div>
+        <span class="intro-pct tabular" id="intro-pct">00</span>
+      </div>
+    </div>
+  </div>
+  <script>(() => {
+  'use strict';
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const leaveStartup = () => window.location.assign('pitchpulse-intro://complete');
+      function mulberry32(seed) {
+        let a = seed >>> 0;
+        return () => {
+          a |= 0;
+          a = (a + 0x6D2B79F5) | 0;
+          let t = Math.imul(a ^ (a >>> 15), 1 | a);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+      function setupHiDpiCanvas(canvas) {
+        const parent = canvas.parentElement;
+        if (!parent) return { w: 0, h: 0 };
+        const rect = parent.getBoundingClientRect();
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = Math.max(1, Math.round(rect.width));
+        const h = Math.max(1, Math.round(rect.height));
+        if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+          canvas.width = Math.round(w * dpr);
+          canvas.height = Math.round(h * dpr);
+        }
+        const ctx = canvas.getContext('2d');
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        return { ctx, w, h };
+      }
+      const introOverlay = document.getElementById('intro-overlay');
+      const introCanvas = document.getElementById('intro-canvas');
+      const introPctEl = document.getElementById('intro-pct');
+      const introBarFill = document.getElementById('intro-bar-fill');
+      const introSkipBtn = document.getElementById('intro-skip-btn');
+
+      let introTimers = [];
+      let introRafId = 0;
+      let introStartTs = 0;
+      let introActive = false;
+
+      const easeOutExpo = (x) => (x >= 1 ? 1 : 1 - Math.pow(2, -10 * x));
+      const easeOutQuint = (x) => 1 - Math.pow(1 - clamp(x, 0, 1), 5);
+      const easeInOutCubic = (x) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+
+      // 3D Camera Projection: pitch plane z=0, x in [-1.544, 1.544], y in [-1.0, 1.0]
+      function project3D(px, py, pz, cam, cx, cy, focal) {
+        const cosY = Math.cos(cam.yaw);
+        const sinY = Math.sin(cam.yaw);
+        const rx = px * cosY - py * sinY;
+        const ry = px * sinY + py * cosY;
+
+        const cosT = Math.cos(cam.tilt);
+        const sinT = Math.sin(cam.tilt);
+        const cy1 = ry * cosT - pz * sinT;
+        const cz1 = ry * sinT + pz * cosT + cam.dist;
+        if (cz1 <= 0.15) return null;
+
+        const scale = focal / cz1;
+        return {
+          x: cx + rx * scale,
+          y: cy + cy1 * scale,
+          scale,
+          depth: cz1
+        };
+      }
+
+      function trace3DPolyline(ctx, pts, progress, cam, cx, cy, focal, strokeStyle, lineWidth, withSpark) {
+        if (progress <= 0 || pts.length < 2) return;
+        const totalSegs = pts.length - 1;
+        const drawExact = clamp(progress, 0, 1) * totalSegs;
+        const fullSegs = Math.floor(drawExact);
+        const frac = drawExact - fullSegs;
+
+        ctx.save();
+        ctx.strokeStyle = strokeStyle;
+        ctx.lineWidth = lineWidth;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+
+        let lastScreen = null;
+        for (let i = 0; i <= fullSegs; i++) {
+          const p = pts[i];
+          const s = project3D(p[0], p[1], p[2] || 0, cam, cx, cy, focal);
+          if (!s) continue;
+          if (i === 0) ctx.moveTo(s.x, s.y);
+          else ctx.lineTo(s.x, s.y);
+          lastScreen = s;
+        }
+
+        if (fullSegs < totalSegs && frac > 0) {
+          const a = pts[fullSegs];
+          const b = pts[fullSegs + 1];
+          const ix = lerp(a[0], b[0], frac);
+          const iy = lerp(a[1], b[1], frac);
+          const iz = lerp(a[2] || 0, b[2] || 0, frac);
+          const s = project3D(ix, iy, iz, cam, cx, cy, focal);
+          if (s) {
+            ctx.lineTo(s.x, s.y);
+            lastScreen = s;
+          }
+        }
+        ctx.stroke();
+
+        // Luminous spark pinpoint on actively drawing tip
+        if (withSpark && progress > 0.02 && progress < 0.98 && lastScreen) {
+          const g = ctx.createRadialGradient(lastScreen.x, lastScreen.y, 0, lastScreen.x, lastScreen.y, 11);
+          g.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+          g.addColorStop(0.35, 'rgba(46, 229, 133, 0.55)');
+          g.addColorStop(1, 'rgba(46, 229, 133, 0)');
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(lastScreen.x, lastScreen.y, 11, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // Build FIFA-proportioned 3D pitch geometry (x in [-1.544, 1.544], y in [-1, 1])
+      const pitchHalfX = 1.544;
+      const pitchHalfY = 1.0;
+
+      function buildCirclePts(cx, cy, r, segs, startA = 0, endA = Math.PI * 2) {
+        const arr = [];
+        for (let i = 0; i <= segs; i++) {
+          const a = lerp(startA, endA, i / segs);
+          arr.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r, 0]);
+        }
+        return arr;
+      }
+
+      const introPitchPaths = {
+        halfway: [[0, -pitchHalfY, 0], [0, pitchHalfY, 0]],
+        centerCircle: buildCirclePts(0, 0, 0.269, 48),
+        outerTop: [[0, -pitchHalfY, 0], [-pitchHalfX, -pitchHalfY, 0], [-pitchHalfX, 0, 0]],
+        outerTopR: [[0, -pitchHalfY, 0], [pitchHalfX, -pitchHalfY, 0], [pitchHalfX, 0, 0]],
+        outerBot: [[0, pitchHalfY, 0], [-pitchHalfX, pitchHalfY, 0], [-pitchHalfX, 0, 0]],
+        outerBotR: [[0, pitchHalfY, 0], [pitchHalfX, pitchHalfY, 0], [pitchHalfX, 0, 0]],
+        boxLeft: [[-pitchHalfX, -0.593, 0], [-1.059, -0.593, 0], [-1.059, 0.593, 0], [-pitchHalfX, 0.593, 0]],
+        boxRight: [[pitchHalfX, -0.593, 0], [1.059, -0.593, 0], [1.059, 0.593, 0], [pitchHalfX, 0.593, 0]],
+        goalLeft: [[-pitchHalfX, -0.269, 0], [-1.382, -0.269, 0], [-1.382, 0.269, 0], [-pitchHalfX, 0.269, 0]],
+        goalRight: [[pitchHalfX, -0.269, 0], [1.382, -0.269, 0], [1.382, 0.269, 0], [pitchHalfX, 0.269, 0]],
+        arcLeft: buildCirclePts(-1.221, 0, 0.269, 24, -0.925, 0.925),
+        arcRight: buildCirclePts(1.221, 0, 0.269, 24, Math.PI - 0.925, Math.PI + 0.925)
+      };
+
+      // 140 Seeded tactical particles converging along right half-space & attacking pocket
+      const introRand = mulberry32(908812);
+      const introParticles = Array.from({ length: 140 }, (_, idx) => {
+        const lane = idx % 3;
+        const p0 = lane === 0
+          ? [-1.25 + introRand() * 0.4, (introRand() - 0.5) * 1.1]
+          : lane === 1
+            ? [-0.55 + introRand() * 0.35, 0.55 - introRand() * 0.45]
+            : [-0.25 + introRand() * 0.35, -0.75 + introRand() * 0.35];
+        const p1 = lane === 0
+          ? [0.05 + introRand() * 0.3, -0.55 + introRand() * 0.45]
+          : [0.35 + introRand() * 0.3, -0.25 + introRand() * 0.3];
+        const p2 = [0.72 + (introRand() - 0.5) * 0.72, -0.34 + (introRand() - 0.5) * 0.62];
+        return {
+          p0, p1, p2,
+          z: 0.015 + introRand() * 0.06,
+          delay: introRand() * 0.28,
+          speed: 0.72 + introRand() * 0.45,
+          isEmerald: introRand() > 0.42,
+          size: 1.0 + introRand() * 1.25
+        };
+      });
+
+      function evalQuadBezier(p0, p1, p2, t) {
+        const mt = 1 - t;
+        return [
+          mt * mt * p0[0] + 2 * mt * t * p1[0] + t * t * p2[0],
+          mt * mt * p0[1] + 2 * mt * t * p1[1] + t * t * p2[1]
+        ];
+      }
+
+      function renderIntroFrame(now) {
+        if (!introActive || !introCanvas) return;
+        const { ctx, w, h } = setupHiDpiCanvas(introCanvas);
+        if (!ctx) return;
+
+        const elapsed = now - introStartTs;
+        const tTotal = clamp(elapsed / 2450, 0, 1);
+
+        // Obsidian studio canvas + faint overhead stadium floodlight cone
+        ctx.fillStyle = '#050607';
+        ctx.fillRect(0, 0, w, h);
+
+        const flood = ctx.createRadialGradient(w * 0.52, h * 0.14, 0, w * 0.52, h * 0.44, Math.max(w, h) * 0.72);
+        flood.addColorStop(0, 'rgba(245, 250, 248, 0.055)');
+        flood.addColorStop(0.45, 'rgba(46, 229, 133, 0.028)');
+        flood.addColorStop(1, 'rgba(5, 6, 7, 0)');
+        ctx.fillStyle = flood;
+        ctx.fillRect(0, 0, w, h);
+
+        // 3D Camera Choreography across 4 acts
+        const camApproach = easeOutExpo(clamp(tTotal / 0.78, 0, 1));
+        const diveT = easeInOutCubic(clamp((tTotal - 0.76) / 0.24, 0, 1));
+        const cam = {
+          tilt: lerp(1.04, 0.38, camApproach) - diveT * 0.16,
+          yaw: lerp(-0.20, 0.0, camApproach),
+          dist: lerp(4.35, 3.15, camApproach) - diveT * 1.42
+        };
+
+        const cx = w * 0.5;
+        const cy = h * 0.53;
+        const focal = Math.min(w, h) * 1.06;
+
+        // Subtle extended architectural grid under pitch plane
+        const gridAlpha = clamp(elapsed / 420, 0, 1) * 0.042;
+        if (gridAlpha > 0.002) {
+          ctx.save();
+          ctx.strokeStyle = `rgba(245, 247, 246, ${gridAlpha.toFixed(4)})`;
+          ctx.lineWidth = 1;
+          for (let gx = -2.4; gx <= 2.41; gx += 0.4) {
+            const a = project3D(gx, -1.6, 0, cam, cx, cy, focal);
+            const b = project3D(gx, 1.6, 0, cam, cx, cy, focal);
+            if (a && b) {
+              ctx.beginPath();
+              ctx.moveTo(a.x, a.y);
+              ctx.lineTo(b.x, b.y);
+              ctx.stroke();
+            }
+          }
+          for (let gy = -1.6; gy <= 1.61; gy += 0.4) {
+            const a = project3D(-2.4, gy, 0, cam, cx, cy, focal);
+            const b = project3D(2.4, gy, 0, cam, cx, cy, focal);
+            if (a && b) {
+              ctx.beginPath();
+              ctx.moveTo(a.x, a.y);
+              ctx.lineTo(b.x, b.y);
+              ctx.stroke();
+            }
+          }
+          ctx.restore();
+        }
+
+        // Act I: Kickoff ignition at center spot + expanding 3D ripple rings
+        const kickP = clamp(elapsed / 650, 0, 1);
+        const centerPt = project3D(0, 0, 0, cam, cx, cy, focal);
+        if (centerPt) {
+          const spotA = clamp(1 - diveT, 0, 1) * 0.9;
+          ctx.fillStyle = `rgba(247, 249, 248, ${spotA.toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(centerPt.x, centerPt.y, 2.4, 0, Math.PI * 2);
+          ctx.fill();
+
+          if (kickP < 1) {
+            const r1 = lerp(0.02, 0.56, easeOutExpo(kickP));
+            const ringPts = buildCirclePts(0, 0, r1, 40);
+            trace3DPolyline(ctx, ringPts, 1, cam, cx, cy, focal, `rgba(245, 247, 246, ${((1 - kickP) * 0.42).toFixed(3)})`, 1.1, false);
+          }
+        }
+
+        // Act I: Trace FIFA 3D pitch geometry outward from center
+        const pCenter = easeOutExpo(clamp((elapsed - 40) / 480, 0, 1));
+        const pOuter = easeOutExpo(clamp((elapsed - 160) / 560, 0, 1));
+        const pBoxes = easeOutExpo(clamp((elapsed - 320) / 520, 0, 1));
+
+        const lineBright = 'rgba(245, 247, 246, 0.46)';
+        const lineMid = 'rgba(245, 247, 246, 0.30)';
+        trace3DPolyline(ctx, introPitchPaths.halfway, pCenter, cam, cx, cy, focal, lineBright, 1.25, true);
+        trace3DPolyline(ctx, introPitchPaths.centerCircle, pCenter, cam, cx, cy, focal, lineMid, 1.15, true);
+        trace3DPolyline(ctx, introPitchPaths.outerTop, pOuter, cam, cx, cy, focal, lineBright, 1.3, true);
+        trace3DPolyline(ctx, introPitchPaths.outerTopR, pOuter, cam, cx, cy, focal, lineBright, 1.3, true);
+        trace3DPolyline(ctx, introPitchPaths.outerBot, pOuter, cam, cx, cy, focal, lineBright, 1.3, false);
+        trace3DPolyline(ctx, introPitchPaths.outerBotR, pOuter, cam, cx, cy, focal, lineBright, 1.3, false);
+        trace3DPolyline(ctx, introPitchPaths.boxLeft, pBoxes, cam, cx, cy, focal, lineMid, 1.1, false);
+        trace3DPolyline(ctx, introPitchPaths.boxRight, pBoxes, cam, cx, cy, focal, lineMid, 1.1, true);
+        trace3DPolyline(ctx, introPitchPaths.goalLeft, pBoxes, cam, cx, cy, focal, 'rgba(245,247,246,0.2)', 1, false);
+        trace3DPolyline(ctx, introPitchPaths.goalRight, pBoxes, cam, cx, cy, focal, 'rgba(245,247,246,0.2)', 1, false);
+        trace3DPolyline(ctx, introPitchPaths.arcLeft, pBoxes, cam, cx, cy, focal, 'rgba(245,247,246,0.22)', 1, false);
+        trace3DPolyline(ctx, introPitchPaths.arcRight, pBoxes, cam, cx, cy, focal, 'rgba(245,247,246,0.22)', 1, false);
+
+        // Act II: 140 Tactical Telemetry Particles + Silk-Feathered Volumetric Heat Glow
+        const flowWindow = clamp((elapsed - 420) / 1380, 0, 1);
+        if (flowWindow > 0) {
+          // Heavily feathered volumetric convergence aura (whisper ivory + cool stadium emerald)
+          const bloomAlpha = easeOutExpo(clamp((elapsed - 660) / 760, 0, 1)) * (1 - diveT * 0.4);
+          const hotAnchor = project3D(0.72, -0.34, 0, cam, cx, cy, focal);
+          if (hotAnchor && bloomAlpha > 0.01) {
+            ctx.save();
+            ctx.globalCompositeOperation = 'screen';
+            const rOuter = 135 * (hotAnchor.scale / 360 + 0.55);
+            const g1 = ctx.createRadialGradient(hotAnchor.x, hotAnchor.y, 0, hotAnchor.x, hotAnchor.y, rOuter);
+            g1.addColorStop(0, `rgba(255, 248, 232, ${(0.22 * bloomAlpha).toFixed(3)})`);
+            g1.addColorStop(0.32, `rgba(46, 229, 133, ${(0.17 * bloomAlpha).toFixed(3)})`);
+            g1.addColorStop(0.68, `rgba(46, 229, 133, ${(0.05 * bloomAlpha).toFixed(3)})`);
+            g1.addColorStop(1, 'rgba(46, 229, 133, 0)');
+            ctx.fillStyle = g1;
+            ctx.beginPath();
+            ctx.arc(hotAnchor.x, hotAnchor.y, rOuter, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+
+            // 3 Delicate 3D-projected iso-density contour ellipses
+            const pulse = 1 + Math.sin(elapsed * 0.004) * 0.04;
+            for (let ring = 0; ring < 3; ring++) {
+              const rr = (0.14 + ring * 0.14) * pulse;
+              const contourPts = buildCirclePts(0.72, -0.34, rr, 36).map(([px, py]) => [
+                0.72 + (px - 0.72) * 1.35,
+                py,
+                0.005 * (3 - ring)
+              ]);
+              const ra = (0.34 - ring * 0.09) * bloomAlpha;
+              const col = ring === 0 ? `rgba(255, 248, 232, ${ra.toFixed(3)})` : `rgba(46, 229, 133, ${ra.toFixed(3)})`;
+              trace3DPolyline(ctx, contourPts, 1, cam, cx, cy, focal, col, 1, false);
+            }
+          }
+
+          // Particle trajectories
+          ctx.save();
+          for (const pt of introParticles) {
+            const localT = clamp((flowWindow - pt.delay) * pt.speed * 1.15, 0, 1);
+            if (localT <= 0) continue;
+            const easedT = easeOutQuint(localT);
+            const [hx, hy] = evalQuadBezier(pt.p0, pt.p1, pt.p2, easedT);
+            const [tx, ty] = evalQuadBezier(pt.p0, pt.p1, pt.p2, Math.max(0, easedT - 0.09));
+            const sHead = project3D(hx, hy, pt.z, cam, cx, cy, focal);
+            const sTail = project3D(tx, ty, pt.z, cam, cx, cy, focal);
+            if (!sHead || !sTail) continue;
+
+            const fadeOut = 1 - clamp((tTotal - 0.80) / 0.20, 0, 1);
+            const alpha = Math.sin(clamp(localT, 0.05, 0.96) * Math.PI) * 0.75 * fadeOut;
+            if (alpha <= 0.01) continue;
+
+            ctx.strokeStyle = pt.isEmerald
+              ? `rgba(46, 229, 133, ${(alpha * 0.65).toFixed(3)})`
+              : `rgba(245, 247, 246, ${(alpha * 0.52).toFixed(3)})`;
+            ctx.lineWidth = pt.size * 0.85;
+            ctx.beginPath();
+            ctx.moveTo(sTail.x, sTail.y);
+            ctx.lineTo(sHead.x, sHead.y);
+            ctx.stroke();
+
+            ctx.fillStyle = pt.isEmerald
+              ? `rgba(134, 239, 172, ${alpha.toFixed(3)})`
+              : `rgba(247, 249, 248, ${alpha.toFixed(3)})`;
+            ctx.beginPath();
+            ctx.arc(sHead.x, sHead.y, pt.size * 0.9, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+
+        // Sync slim progress bar & percentage readout
+        const barP = easeOutExpo(clamp(elapsed / 1680, 0, 1));
+        if (introBarFill) introBarFill.style.transform = `scaleX(${barP.toFixed(4)})`;
+        if (introPctEl) introPctEl.textContent = String(Math.round(barP * 100)).padStart(2, '0');
+
+        if (introActive) {
+          introRafId = requestAnimationFrame(renderIntroFrame);
+        }
+      }
+
+      function clearIntroTimers() {
+        introTimers.forEach(clearTimeout);
+        introTimers = [];
+        if (introRafId) cancelAnimationFrame(introRafId);
+        introRafId = 0;
+      }
+
+      function finishIntro(immediate = false) {
+        clearIntroTimers();
+        document.body.classList.remove('intro-locked');
+        document.body.classList.add('hero-ready');
+        if (!introOverlay) {
+          introActive = false;
+          return;
+        }
+
+        if (immediate) {
+          introActive = false;
+          introOverlay.classList.add('is-hidden');
+          leaveStartup();
+          introOverlay.classList.remove('phase-type', 'phase-sheen', 'is-exiting');
+          return;
+        }
+
+        introOverlay.classList.add('is-exiting');
+        // Keep 3D camera zoom-through alive during exit fade, then halt rAF cleanly
+        introRafId = requestAnimationFrame(renderIntroFrame);
+        introTimers.push(setTimeout(() => {
+          introActive = false;
+          if (introRafId) cancelAnimationFrame(introRafId);
+          introRafId = 0;
+          introOverlay.classList.add('is-hidden');
+          leaveStartup();
+        }, 660));
+      }
+
+      function runIntro() {
+        if (reducedMotion || !introOverlay) {
+          finishIntro(true);
+          return;
+        }
+        clearIntroTimers();
+        introActive = true;
+        introStartTs = performance.now();
+
+        document.body.classList.add('intro-locked');
+        document.body.classList.remove('hero-ready');
+        introOverlay.classList.remove('is-hidden', 'is-exiting', 'phase-type', 'phase-sheen');
+        if (introPctEl) introPctEl.textContent = '00';
+        if (introBarFill) introBarFill.style.transform = 'scaleX(0)';
+
+        introRafId = requestAnimationFrame(renderIntroFrame);
+
+        introTimers.push(setTimeout(() => introOverlay.classList.add('phase-type'), 880));
+        introTimers.push(setTimeout(() => introOverlay.classList.add('phase-sheen'), 1260));
+        introTimers.push(setTimeout(() => finishIntro(false), 1880));
+        // Fail-safe release
+        introTimers.push(setTimeout(() => {
+          document.body.classList.remove('intro-locked');
+          document.body.classList.add('hero-ready');
+        }, 3200));
+      }
+
+      if (introSkipBtn) {
+        introSkipBtn.addEventListener('click', () => finishIntro(true));
+      }
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && introOverlay && !introOverlay.classList.contains('is-hidden')) {
+          finishIntro(true);
+        }
+      });
+  runIntro();
+})();</script>
+</body>
+</html>

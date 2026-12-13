@@ -5,6 +5,9 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+val fieldDiagnostics = providers.gradleProperty("pitchpulseFieldDiagnostics")
+    .map { it.toBooleanStrict() }.orElse(false).get()
+
 android {
     namespace = "com.pitchpulse.app"
     compileSdk = 34
@@ -13,14 +16,17 @@ android {
         applicationId = "com.pitchpulse.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 22
+        versionName = if (fieldDiagnostics) "0.2.21-field" else "0.2.21"
+        buildConfigField("boolean", "FIELD_DIAGNOSTICS", fieldDiagnostics.toString())
         vectorDrawables { useSupportLibrary = true }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -31,11 +37,16 @@ android {
     }
     kotlinOptions {
         jvmTarget = "17"
+        freeCompilerArgs += listOf(
+            "-P",
+            "plugin:androidx.compose.compiler.plugins.kotlin:experimentalStrongSkipping=true",
+        )
     }
     buildFeatures {
         compose = true
         buildConfig = true
     }
+    sourceSets["main"].java.srcDir(rootProject.file("shared/src/main/java"))
     composeOptions {
         kotlinCompilerExtensionVersion = libs.versions.composeCompiler.get()
     }
@@ -73,8 +84,12 @@ dependencies {
 
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.webkit)
+    implementation(libs.androidx.health.connect)
+    implementation(libs.play.services.wearable)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.coroutines.play.services)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.haze)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

@@ -24,8 +24,8 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Unit tests (accuracy layers, simulation report)
-        run: ./gradlew testDebugUnitTest --no-daemon
+      - name: Run phone and Wear OS unit tests
+        run: ./gradlew :app:testDebugUnitTest :wear:testDebugUnitTest --no-daemon
 
       - name: Upload test reports
         if: always()
@@ -35,21 +35,31 @@ jobs:
           path: |
             app/build/reports/tests/testDebugUnitTest/
             app/build/reports/accuracy-simulation.md
+            wear/build/reports/tests/testDebugUnitTest/
 
-      - name: Assemble debug APK
-        run: ./gradlew assembleDebug --no-daemon
+      - name: Assemble phone and Wear OS debug APKs
+        run: ./gradlew :app:assembleDebug :wear:assembleDebug --no-daemon
 
-      - name: Upload APK artifact
+      - name: Upload phone APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: PitchPulse-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
 
-      - name: Attach APK to release
+      - name: Upload Wear OS APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PitchPulse-wear-debug-apk
+          path: wear/build/outputs/apk/debug/wear-debug.apk
+          if-no-files-found: error
+
+      - name: Attach phone and Wear OS APKs to release
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk "PitchPulse-${TAG}-debug.apk"
-          gh release upload "$TAG" "PitchPulse-${TAG}-debug.apk" --clobber --repo "$GITHUB_REPOSITORY"
+          cp wear/build/outputs/apk/debug/wear-debug.apk "PitchPulse-${TAG}-wear-debug.apk"
+          gh release upload "$TAG" "PitchPulse-${TAG}-debug.apk" "PitchPulse-${TAG}-wear-debug.apk" --clobber --repo "$GITHUB_REPOSITORY"

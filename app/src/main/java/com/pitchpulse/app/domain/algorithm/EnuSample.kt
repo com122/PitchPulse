@@ -13,10 +13,14 @@ data class EnuSample(
     val e: Double,
     val n: Double,
     val acc: Double,
+    val breakBefore: Boolean = false,
 ) {
     val t: Long get() = point.t
     val phase: Int get() = point.p
     val spd: Double get() = point.spd.toDouble()
+    val hasValidSpeed: Boolean get() = point.spdValid ?: true
+    val countsAsDeviceSpeed: Boolean get() = point.spdValid == true || (point.spdValid == null && spd > 0.0)
+    val isAccEstimated: Boolean get() = point.accEstimated == true
 
     fun moved(de: Double, dn: Double) = copy(e = e + de, n = n + dn)
 }
@@ -48,12 +52,13 @@ object StationaryDetector {
         return runs
     }
 
-    private fun usesDeviceSpeed(samples: List<EnuSample>) = samples.count { it.spd > 0.0 } >= samples.size / 2
+    private fun usesDeviceSpeed(samples: List<EnuSample>) =
+        samples.all { it.hasValidSpeed } && samples.count { it.countsAsDeviceSpeed } >= samples.size / 2
 
     private fun threshold(samples: List<EnuSample>) = if (usesDeviceSpeed(samples)) MAX_DEVICE_SPEED else MAX_DERIVED_SPEED
 
     /**
-     * Per-sample speed for stationarity: device (Doppler) speed when available, otherwise the
+     * Per-sample speed for stationarity: device (Doppler) speed when complete and valid, otherwise the
      * displacement of 20 s-low-passed positions over a ±5 s baseline. Then a 5-sample median.
      */
     fun speeds(samples: List<EnuSample>): DoubleArray {

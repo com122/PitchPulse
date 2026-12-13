@@ -74,10 +74,10 @@ class PositionDomainCorrector(private val config: Config = Config()) {
         val coverage = station.coverage(start, end)
         val ehat = samples.map { station.lowPassedError(it.ta) }
 
-        // Bias over the match window.
+        // Robust bias over the match window using per-axis median (outlier-resistant vs raw mean).
         val valid = ehat.filterNotNull()
-        val biasE = if (valid.isEmpty()) 0.0 else valid.sumOf { it[0] } / valid.size
-        val biasN = if (valid.isEmpty()) 0.0 else valid.sumOf { it[1] } / valid.size
+        val biasE = if (valid.isEmpty()) 0.0 else SignalFilters.median(valid.map { it[0] }.toDoubleArray())
+        val biasN = if (valid.isEmpty()) 0.0 else SignalFilters.median(valid.map { it[1] }.toDoubleArray())
         val kB = if (station.placement == RefPlacement.KNOWN_POINT && valid.isNotEmpty()) config.biasGain else 0.0
         if (station.placement == RefPlacement.UNKNOWN_POINT) reasons += "未知点放置：绝对偏差不可观测，K_b = 0，只修正随时间变化的部分"
 

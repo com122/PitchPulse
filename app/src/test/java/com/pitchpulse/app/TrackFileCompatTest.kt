@@ -44,12 +44,16 @@ class TrackFileCompatTest {
         assertEquals(listOf("G05", "E11"), r.points[0].svs)
 
         val out = dir.resolve("written.jsonl")
-        store.write(out, listOf(TrackPoint(1L, 22.5, 113.9), TrackPoint(2L, 22.5, 113.9, tu = 1L)))
+        store.write(out, listOf(TrackPoint(1L, 22.5, 113.9), TrackPoint(2L, 22.5, 113.9, tu = 1L, spo2 = 98)))
         val lines = out.readLines()
         assertFalse("absent optional fields must not be written", lines[0].contains("tu"))
         assertFalse(lines[0].contains("svs"))
+        assertFalse(lines[0].contains("spo2"))
         assertTrue(lines[0].contains("\"acc\""))
         assertTrue(lines[1].contains("\"tu\":1"))
-        assertEquals(0, store.parse(out).skippedLines)
+        assertTrue(lines[1].contains("\"spo2\":98"))
+        val reparsed = store.parse(out)
+        assertEquals(0, reparsed.skippedLines)
+        assertEquals(98, reparsed.points[1].spo2)
     }
 }

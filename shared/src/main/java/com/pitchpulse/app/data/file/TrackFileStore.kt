@@ -5,6 +5,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
 
 /** Reads and writes per-match JSONL tracks under `filesDir/tracks/{matchId}.jsonl`. */
 class TrackFileStore(filesDir: File) {
@@ -23,19 +28,48 @@ class TrackFileStore(filesDir: File) {
 
     fun fileFor(matchId: String) = File(dir, "$matchId.jsonl")
 
+    fun newRevision(matchId: String) = File(dir, "$matchId.${UUID.randomUUID()}.jsonl")
+
     suspend fun write(file: File, points: List<TrackPoint>) = withContext(Dispatchers.IO) {
-        file.parentFile?.mkdirs()
-        file.bufferedWriter().use { w ->
-            for (p in points) {
-                w.write(json.encodeToString(TrackPoint.serializer(), p))
-                w.newLine()
+        val parent = file.parentFile
+        if (parent != null && !parent.exists()) parent.mkdirs()
+        val tmp = File(parent ?: dir, ".${file.name}.${UUID.randomUUID()}.tmp")
+        try {
+            FileOutputStream(tmp).use { fos ->
+                fos.bufferedWriter().use { w ->
+                    for (p in points) {
+                        w.write(json.encodeToString(TrackPoint.serializer(), p))
+                        w.newLine()
+                    }
+                    w.flush()
+                    fos.fd.sync()
+                }
             }
+            moveAtomically(tmp, file)
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    private fun moveAtomically(tmp: File, target: File) {
+        try {
+            Files.move(
+                tmp.toPath(),
+                target.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(tmp.toPath(), target.toPath())
         }
     }
 
     suspend fun write(matchId: String, points: List<TrackPoint>) = write(fileFor(matchId), points)
 
-    suspend fun read(matchId: String): List<TrackPoint> = parse(fileFor(matchId)).points
+    suspend fun read(matchId: String): List<TrackPoint> = readFile(fileFor(matchId).name)
+
+    suspend fun readFile(name: String): List<TrackPoint> = parse(File(dir, name)).points
 
     /** Lenient parse: blank or malformed lines are skipped and counted. */
     suspend fun parse(file: File): ParseResult = withContext(Dispatchers.IO) {
@@ -53,8 +87,8 @@ class TrackFileStore(filesDir: File) {
         ParseResult(points, skipped)
     }
 
-    fun delete(matchId: String) {
-        fileFor(matchId).delete()
+    fun deleteFile(name: String) {
+        File(dir, name).delete()
     }
 
     private fun isPlausible(p: TrackPoint) =

@@ -1,22 +1,32 @@
 package com.pitchpulse.app.data.repository
 
+import androidx.room.withTransaction
 import com.pitchpulse.app.data.file.TrackFileStore
+import com.pitchpulse.app.data.local.AppDatabase
 import com.pitchpulse.app.data.local.MatchDao
 import com.pitchpulse.app.data.local.PitchDao
+import com.pitchpulse.app.data.local.WearDeletionEntity
 import com.pitchpulse.app.data.local.toEntity
 import com.pitchpulse.app.data.local.toModel
 import com.pitchpulse.app.data.model.PitchConfig
 import com.pitchpulse.app.data.model.TrackPoint
 import com.pitchpulse.app.domain.algorithm.GeoMath
 import com.pitchpulse.app.domain.algorithm.PitchEstimator
+import com.pitchpulse.app.service.ActiveMatchController
+import com.pitchpulse.protocol.WearDeletionKind
+import com.pitchpulse.protocol.WearProtocol
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
 class PitchRepository(
+    private val database: AppDatabase,
     private val pitchDao: PitchDao,
     private val matchDao: MatchDao,
     private val trackStore: TrackFileStore,
@@ -39,24 +49,43 @@ class PitchRepository(
     suspend fun getAll(): List<PitchConfig> = pitchDao.getAll().map { it.toModel() }
 
     suspend fun save(pitch: PitchConfig) {
-        val now = System.currentTimeMillis()
-        val existing = pitchDao.getById(pitch.id)
-        pitchDao.upsert(pitch.toEntity(createdAt = existing?.createdAt ?: now, updatedAt = now))
+        val existing = database.withTransaction {
+            check(!isDeleted(pitch.id)) { "球场已删除" }
+            val now = System.currentTimeMillis()
+            val current = pitchDao.getById(pitch.id)
+            pitchDao.upsert(pitch.toEntity(createdAt = current?.createdAt ?: now, updatedAt = now))
+            current
+        }
         if (existing != null) {
             thumbnails.invalidate(matchDao.getByPitch(pitch.id).map { it.id })
         }
     }
 
-    /** Deletes a pitch and re-assigns its matches to the nearest remaining (or an auto-estimated) pitch. */
-    suspend fun delete(id: String) {
-        val affected = matchDao.getByPitch(id)
-        pitchDao.delete(id)
-        for (m in affected) {
-            val points = trackStore.read(m.id)
-            val resolution = resolveForTrack(points, preferredPitchId = null)
-            matchDao.updatePitch(m.id, resolution.pitch.id)
-        }
+    suspend fun isDeleted(id: String): Boolean = database.wearDeletionDao().contains(WearDeletionKind.PITCH.name, id)
+
+    /** Returns null while the pitch is in use by a live match. */
+    suspend fun delete(id: String, publish: Boolean = true): Int? = withContext(Dispatchers.IO + NonCancellable) {
+        val affected = database.withTransaction {
+            if (isDeleted(id)) return@withTransaction emptyList()
+            val sessions = database.liveSessionDao()
+            if (ActiveMatchController.state.value.let { it.active && it.pitchId == id } || sessions.hasActivePitch(id)) {
+                return@withTransaction null
+            }
+            val deletions = database.wearDeletionDao()
+            deletions.add(WearDeletionEntity(WearDeletionKind.PITCH.name, id, publish && WearDeletionKind.PITCH.accepts(id)))
+            val matches = matchDao.getByPitch(id)
+            for (match in matches) {
+                val matchId = WearProtocol.matchId(match.id, match.externalSessionId)
+                deletions.add(WearDeletionEntity(WearDeletionKind.MATCH.name, matchId, publish && WearDeletionKind.MATCH.accepts(matchId)))
+            }
+            matchDao.deleteByPitch(id)
+            sessions.deleteFinishedByPitch(id)
+            pitchDao.delete(id)
+            matches
+        } ?: return@withContext null
+        affected.forEach { trackStore.deleteFile(it.trackFileName) }
         thumbnails.invalidate(affected.map { it.id })
+        affected.size
     }
 
     /**

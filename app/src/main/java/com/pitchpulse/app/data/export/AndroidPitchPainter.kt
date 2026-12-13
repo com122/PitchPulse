@@ -2,8 +2,12 @@ package com.pitchpulse.app.data.export
 
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
+import com.pitchpulse.app.domain.algorithm.HeatmapGenerator
 import com.pitchpulse.app.domain.algorithm.PitchMarkings
 import kotlin.math.acos
 
@@ -13,18 +17,48 @@ import kotlin.math.acos
  */
 object AndroidPitchPainter {
 
-    private val GRASS_DARK = Color.parseColor("#0F3D2E")
-    private val GRASS_LIGHT = Color.parseColor("#12473A")
-    private val LINE = Color.argb(220, 255, 255, 255)
+    private val GRASS_DARK = Color.parseColor("#0A1911")
+    private val GRASS_LIGHT = Color.parseColor("#0F2318")
+    private val LINE = Color.argb(218, 255, 255, 255)
 
     fun drawGrass(c: Canvas, rect: RectF) {
-        val stripes = 10
+        val stripes = 12
         val sw = rect.width() / stripes
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         for (i in 0 until stripes) {
             p.color = if (i % 2 == 0) GRASS_DARK else GRASS_LIGHT
             c.drawRect(rect.left + i * sw, rect.top, rect.left + (i + 1) * sw, rect.bottom, p)
         }
+        val vignette = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                rect.centerX(),
+                rect.centerY(),
+                maxOf(rect.width(), rect.height()) * 0.72f,
+                intArrayOf(Color.TRANSPARENT, Color.argb(64, 0, 0, 0)),
+                null,
+                Shader.TileMode.CLAMP,
+            )
+        }
+        c.drawRect(rect, vignette)
+    }
+
+    fun drawHeatmapLegendBar(c: Canvas, rect: RectF) {
+        val r = rect.height() / 2f
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                rect.left, 0f, rect.right, 0f,
+                HeatmapGenerator.SPECTRUM_ARGB,
+                null,
+                Shader.TileMode.CLAMP,
+            )
+        }
+        c.drawRoundRect(rect, r, r, fill)
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(46, 255, 255, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f
+        }
+        c.drawRoundRect(rect, r, r, stroke)
     }
 
     fun drawLines(c: Canvas, rect: RectF, m: PitchMarkings) {

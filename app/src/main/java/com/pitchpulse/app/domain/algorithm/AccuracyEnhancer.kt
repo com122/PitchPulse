@@ -116,14 +116,48 @@ class AccuracyEnhancer(
         val notes = ArrayList<String>()
         val alignment = TimeAlignment.analyze(points)
 
-        val samples = points.withIndex()
+        val rawSamples = points.withIndex()
             .filter { it.value.acc <= stats.maxAccuracyMeters }
             .sortedBy { it.value.t }
             .map { (i, p) ->
                 val en = frame.enu(p.lat, p.lng)
                 EnuSample(i, p, alignment.alignedTime(p), en[0], en[1], p.acc.toDouble())
             }
-            .distinctBy { it.ta }
+        val pausedAlignedTimes = points.asSequence()
+            .filter { it.p == TrackPoint.PHASE_PAUSED }
+            .map { alignment.alignedTime(it) }
+            .sorted()
+            .toList()
+        var prevTa = Long.MIN_VALUE
+        var backwardReversals = 0
+        for (s in rawSamples) {
+            if (s.ta < prevTa) backwardReversals++ else prevTa = s.ta
+        }
+        val reordered = rawSamples.sortedWith(compareBy<EnuSample> { it.ta }.thenBy { it.acc })
+        val distinct = reordered.distinctBy { it.ta }
+        val duplicateCount = reordered.size - distinct.size
+        // Mark active samples immediately following a pause block (even if paused points had poor GPS acc).
+        val samples = if (pausedAlignedTimes.isEmpty()) {
+            distinct
+        } else {
+            var pIdx = 0
+            distinct.mapIndexed { idx, cur ->
+                if (cur.phase == TrackPoint.PHASE_PAUSED || idx == 0) {
+                    cur
+                } else {
+                    val prevT = distinct[idx - 1].ta
+                    while (pIdx < pausedAlignedTimes.size && pausedAlignedTimes[pIdx] < prevT) pIdx++
+                    val hasPauseBetween = pIdx < pausedAlignedTimes.size && pausedAlignedTimes[pIdx] <= cur.ta
+                    if (hasPauseBetween) cur.copy(breakBefore = true) else cur
+                }
+            }
+        }
+        if (backwardReversals > 0) {
+            notes += "检测到 $backwardReversals 次时间戳逆序（时钟跳变），已按 GNSS 对齐时间重排"
+        }
+        if (duplicateCount > 0) {
+            notes += "合并了 $duplicateCount 个重复对齐时刻（优先保留更高精度点）"
+        }
         require(samples.size >= 30) { "有效轨迹点不足" }
 
         // Reference station.
@@ -154,6 +188,8 @@ class AccuracyEnhancer(
                 when {
                     st.distanceToPitchCenter > maxDist ->
                         notes += "参考站距球场中心 ${st.distanceToPitchCenter.toInt()} m，不在该球场，未使用"
+                    st.rawWander95 > MAX_STATIC_WANDER_M ->
+                        notes += "参考站静止散布 ${"%.1f".format(st.rawWander95)} m 过大（手机疑似移动过），未使用"
                     coverage < 0.05 ->
                         notes += "参考站与比赛时间几乎不重叠（${(coverage * 100).toInt()}%），未使用"
                     else -> {
@@ -242,13 +278,17 @@ class AccuracyEnhancer(
         val biasMagnitude = estimate?.let { hypot(it.biasE, it.biasN) } ?: 0.0
         val biasLimit = station?.let { maxOf(MIN_BIAS_LIMIT, it.medianAcc) } ?: MIN_BIAS_LIMIT
         val biasPlausible = biasMagnitude <= biasLimit
+        val biasCoverageOk = refSummary != null &&
+            refSummary.coverage >= MIN_BIAS_COVERAGE &&
+            (station?.usedFixCount ?: 0) >= MIN_BIAS_FIXES
         decide(
             EnhancementLayer.A_BIAS, settings.tierA,
-            estimate != null && estimate.kB > 0 && biasPlausible,
+            estimate != null && estimate.kB > 0 && biasPlausible && biasCoverageOk,
             when {
                 !settings.tierA -> "已在设置中关闭"
                 station == null -> "没有可用的参考站数据"
                 !knownRef -> "参考站放在未知点，绝对偏差不可观测"
+                !biasCoverageOk -> "参考站覆盖不足 ${(MIN_BIAS_COVERAGE * 100).toInt()}% 或有效点数不足 $MIN_BIAS_FIXES 个，不向全场外推绝对偏差"
                 !biasPlausible -> "参考站平均偏差 ${"%.1f".format(biasMagnitude)} m 超过手机自报精度 ${"%.1f".format(biasLimit)} m：" +
                     "手机可能没放在「${station.meta.knownPoint?.label}」上，或球场标定有偏移，不做绝对改正"
                 else -> "已知点偏差 b = (${"%.2f".format(estimate!!.biasE)}, ${"%.2f".format(estimate.biasN)}) m，K_b = ${"%.1f".format(estimate.kB)}"
@@ -329,7 +369,7 @@ class AccuracyEnhancer(
                 SmootherSummary(
                     rejected = it.rejected, resets = it.resets, segments = it.segments,
                     rScale = finalVersion.rScale, meanNis = finalVersion.meanNis,
-                    speedSource = if (points.count { p -> p.spd > 0f } >= points.size / 2) "手表多普勒速度（3 点平均）" else "平滑状态速度（无设备速度）",
+                    speedSource = if (points.count { p -> p.spdValid == true || (p.spdValid == null && p.spd > 0f) } >= points.size / 2) "手表多普勒速度（3 点平均）" else "平滑状态速度（无设备速度）",
                 )
             },
             tierD = finalVersion.shift,
@@ -344,6 +384,12 @@ class AccuracyEnhancer(
     companion object {
         /** Lower bound of the bias plausibility limit, m. */
         const val MIN_BIAS_LIMIT = 3.0
+        /** Minimum reference time coverage to extrapolate global static bias safely. */
+        const val MIN_BIAS_COVERAGE = 0.25
+        /** Minimum valid reference fixes (~2 min at 1 Hz) before estimating global bias. */
+        const val MIN_BIAS_FIXES = 120
+        /** Static 95th-percentile wander threshold above which the phone likely moved. */
+        const val MAX_STATIC_WANDER_M = 12.0
     }
 
     /** The watch contract carries positions only; raw pseudoranges would need a separate rover log. */
@@ -363,19 +409,26 @@ class AccuracyEnhancer(
      */
     private fun cleanFromSmoothed(states: List<TrajectorySmoother.Smoothed>, frame: PitchFrame): List<CleanPoint> {
         val out = ArrayList<CleanPoint>(states.size)
-        val hasDevice = states.count { it.sample.spd > 0.0 } >= states.size / 2
-        fun deviceOk(k: Int) = k in states.indices && states[k].sample.spd in 0.0..stats.maxPlausibleSpeedMs.toDouble()
+        // Detect stops from the watch fixes before smoothing can pull a stop towards a moving leg.
+        val stationary = StationaryMileage.steps(states.size, stats.maxAccuracyMeters,
+            pointAt = { states[it].sample.point },
+            startsSegment = { states[it].segmentStart || states[it].sample.breakBefore })
+        val hasDevice = states.count { it.sample.countsAsDeviceSpeed } >= states.size / 2
+        fun deviceOk(k: Int) = k in states.indices &&
+            states[k].sample.hasValidSpeed &&
+            states[k].sample.spd in 0.0..stats.maxPlausibleSpeedMs.toDouble() &&
+            (states[k].sample.point.spdValid == true || states[k].sample.spd > 0.0)
         var prev: TrajectorySmoother.Smoothed? = null
         for ((k, st) in states.withIndex()) {
             if (st.sample.phase == TrackPoint.PHASE_PAUSED) { prev = null; continue }
             val speed = if (hasDevice && deviceOk(k)) {
                 var sum = st.sample.spd; var cnt = 1
-                if (!st.segmentStart && deviceOk(k - 1)) { sum += states[k - 1].sample.spd; cnt++ }
-                if (k + 1 < states.size && !states[k + 1].segmentStart && deviceOk(k + 1)) { sum += states[k + 1].sample.spd; cnt++ }
+                if (!st.segmentStart && !st.sample.breakBefore && deviceOk(k - 1)) { sum += states[k - 1].sample.spd; cnt++ }
+                if (k + 1 < states.size && !states[k + 1].segmentStart && !states[k + 1].sample.breakBefore && deviceOk(k + 1)) { sum += states[k + 1].sample.spd; cnt++ }
                 sum / cnt
             } else st.speed
             val p = prev
-            val start = st.segmentStart || p == null || p.sample.phase != st.sample.phase
+            val start = st.segmentStart || st.sample.breakBefore || p == null || p.sample.phase != st.sample.phase
             val dt = if (start) 0L else st.sample.t - p!!.sample.t
             val step = if (start) 0.0 else hypot(st.e - p!!.e, st.n - p.n)
             val ll = frame.latLng(st.e, st.n)
@@ -383,7 +436,9 @@ class AccuracyEnhancer(
                 point = st.sample.point.copy(lat = ll[0], lng = ll[1]),
                 speedMs = speed.toFloat(),
                 rawStepMeters = step.toFloat(),
-                countedStepMeters = if (start) 0f else stats.countedStep(step, dt).toFloat(),
+                countedStepMeters = if (start || stationary[k]) 0f else {
+                    stats.countedStep(step, dt, p!!.sample.point, st.sample.point).toFloat()
+                },
                 dtMs = dt,
                 segmentStart = start,
             )

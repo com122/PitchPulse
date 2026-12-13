@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "PitchPulse"
-include(":app")
+include(":app", ":wear")

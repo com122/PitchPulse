@@ -5,6 +5,8 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
+const val TRACK_STATS_VERSION = 2
+
 @Entity(tableName = "pitches")
 data class PitchEntity(
     @PrimaryKey val id: String,
@@ -21,10 +23,12 @@ data class PitchEntity(
 
 /**
  * Match summary metadata. Raw samples live in `filesDir/tracks/{id}.jsonl`, not in SQLite.
- * pitchId is intentionally not a foreign key: when a pitch is deleted, matches are re-assigned
- * to the nearest remaining pitch by the repository.
+ * The repository handles pitch and match removal together. Legacy rows can have no pitch.
  */
-@Entity(tableName = "matches", indices = [Index("pitchId"), Index("startTime")])
+@Entity(
+    tableName = "matches",
+    indices = [Index("pitchId"), Index("startTime"), Index("externalSessionId", unique = true)],
+)
 data class MatchEntity(
     @PrimaryKey val id: String,
     val pitchId: String?,
@@ -50,9 +54,46 @@ data class MatchEntity(
     val rawPointCount: Int,
     val validPointCount: Int,
     val createdAt: Long,
+    val swapSecondHalf: Boolean = true,
+    val invertAttackDirection: Boolean = false,
+    /** Persisted calories (-1 = legacy row needing backfill). */
+    val caloriesKcal: Int = -1,
+    val avgSpo2: Int = 0,
+    val minSpo2: Int = 0,
+    val externalSessionId: String? = null,
+    val dataOrigin: String? = null,
+    val liveSessionId: String? = null,
+    val trackVersion: Int = 1,
+    @ColumnInfo(defaultValue = "'[]'") val attackSectionsJson: String = "[]",
+    @ColumnInfo(defaultValue = "0") val statsAlgorithmVersion: Int = TRACK_STATS_VERSION,
+)
+
+@Entity(
+    tableName = "live_sessions",
+    indices = [Index("status"), Index("startedAt")],
+)
+data class LiveSessionEntity(
+    @PrimaryKey val id: String,
+    val pitchId: String,
+    val pitchName: String,
+    val position: String,
+    val startedAt: Long,
+    val endedAt: Long?,
+    val accumulatedMs: Long,
+    val lastResumedAt: Long,
+    val paused: Boolean,
+    val halfPhase: Int,
+    val swappedSides: Boolean,
+    /** ACTIVE / PENDING_IMPORT / ARCHIVED / DISMISSED */
+    val status: String,
+    val matchedMatchId: String?,
+    @ColumnInfo(defaultValue = "'[]'") val attackSectionsJson: String = "[]",
 )
 
 data class PitchMatchCount(
     @ColumnInfo(name = "pitchId") val pitchId: String,
     @ColumnInfo(name = "count") val count: Int,
 )
+
+@Entity(tableName = "wear_deletions", primaryKeys = ["kind", "id"])
+data class WearDeletionEntity(val kind: String, val id: String, val pending: Boolean)

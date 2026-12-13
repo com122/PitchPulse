@@ -2,6 +2,7 @@ package com.pitchpulse.app.domain.algorithm
 
 import com.pitchpulse.app.data.model.PitchConfig
 import com.pitchpulse.app.data.model.TrackPoint
+import com.pitchpulse.app.data.model.AttackSection
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -49,6 +50,11 @@ class PitchProjector(private val pitch: PitchConfig) {
         return floatArrayOf(nx.toFloat(), ny.toFloat())
     }
 
+    fun contains(lat: Double, lng: Double): Boolean {
+        val (nx, ny) = normalize(lat, lng)
+        return nx in MIN..MAX && ny in MIN..MAX
+    }
+
     /** Inverse of [normalize]; returns (lat, lng). */
     fun denormalize(nx: Double, ny: Double): DoubleArray {
         val yPrime = (nx - 0.5) * pitch.lengthMeters
@@ -70,27 +76,40 @@ class PitchProjector(private val pitch: PitchConfig) {
      * With [swapSecondHalf] the second half is mirrored through the centre: (1 − nx, 1 − ny),
      * so both halves are shown attacking the same direction.
      */
-    fun project(clean: List<CleanPoint>, swapSecondHalf: Boolean): List<ProjectedPoint> {
+    fun project(
+        clean: List<CleanPoint>,
+        swapSecondHalf: Boolean,
+        invertAttackDirection: Boolean = false,
+        attackSections: List<AttackSection> = emptyList(),
+    ): List<ProjectedPoint> {
         val out = ArrayList<ProjectedPoint>(clean.size)
         var previousKept = -2
+        var section = 0
         for (i in clean.indices) {
             val c = clean[i]
             val xy = normalize(c.point.lat, c.point.lng)
             var nx = xy[0]
             var ny = xy[1]
-            if (nx < MIN || nx > MAX || ny < MIN || ny > MAX) continue
-            if (swapSecondHalf && c.point.p == TrackPoint.PHASE_SECOND_HALF) {
+            if (nx !in MIN..MAX || ny !in MIN..MAX) continue
+            val previousSection = section
+            while (section + 1 < attackSections.size && c.point.t >= attackSections[section + 1].startTimeMs) {
+                section++
+            }
+            val rotate = attackSections.getOrNull(section)?.attackLeft
+                ?: (invertAttackDirection != (swapSecondHalf && c.point.p == TrackPoint.PHASE_SECOND_HALF))
+            if (rotate) {
                 nx = 1f - nx
                 ny = 1f - ny
             }
-            val weight = if (c.segmentStart || c.dtMs <= 0) 1f else (c.dtMs / 1000f).coerceIn(0.2f, 10f)
+            val startsSegment = c.segmentStart || previousKept != i - 1 || section != previousSection
+            val weight = if (startsSegment || c.dtMs <= 0) 1f else (c.dtMs / 1000f).coerceIn(0.2f, 10f)
             out += ProjectedPoint(
                 nx = nx,
                 ny = ny,
                 phase = c.point.p,
                 speedMs = c.speedMs,
                 cleanIndex = i,
-                breakBefore = c.segmentStart || previousKept != i - 1,
+                breakBefore = startsSegment,
                 weight = weight,
             )
             previousKept = i

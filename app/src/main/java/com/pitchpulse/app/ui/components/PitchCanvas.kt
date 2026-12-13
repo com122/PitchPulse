@@ -1,20 +1,48 @@
 package com.pitchpulse.app.ui.components
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.pitchpulse.app.domain.algorithm.HeatmapGenerator
 import com.pitchpulse.app.domain.algorithm.PitchMarkings
 import com.pitchpulse.app.ui.theme.PP
 import kotlin.math.acos
@@ -31,30 +59,138 @@ fun PitchCanvas(
     modifier: Modifier = Modifier,
     heatmap: ImageBitmap? = null,
     mini: Boolean = false,
+    transitionKey: Any = Unit,
     overlay: (DrawScope.(Rect) -> Unit)? = null,
 ) {
     val aspect = (markings.length / markings.width).coerceIn(1.1f, 2.5f)
-    Canvas(modifier = modifier.fillMaxWidth().aspectRatio(aspect)) {
-        val inset = if (mini) 2f else size.minDimension * 0.03f
+    val cornerRadius = if (mini) 10.dp else 14.dp
+    val cornerShape = RoundedCornerShape(cornerRadius)
+    var prevHeatmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    var lastHeatmap by remember { mutableStateOf<ImageBitmap?>(heatmap) }
+    var lastTransitionKey by remember { mutableStateOf(transitionKey) }
+    val transitionAlpha = remember { Animatable(1f) }
+
+    LaunchedEffect(transitionKey, heatmap) {
+        when {
+            lastHeatmap !== heatmap -> {
+                prevHeatmap = lastHeatmap
+                lastHeatmap = heatmap
+                lastTransitionKey = transitionKey
+                transitionAlpha.snapTo(0f)
+                transitionAlpha.animateTo(1f, tween(durationMillis = 320))
+                prevHeatmap = null
+            }
+            heatmap == null && lastTransitionKey != transitionKey -> {
+                prevHeatmap = null
+                lastTransitionKey = transitionKey
+                transitionAlpha.snapTo(0f)
+                transitionAlpha.animateTo(1f, tween(durationMillis = 320))
+            }
+            lastTransitionKey != transitionKey -> {
+                lastTransitionKey = transitionKey
+            }
+        }
+    }
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .aspectRatio(aspect)
+            .clip(cornerShape),
+    ) {
+        val inset = if (mini) 3f else size.minDimension * 0.032f
         val rect = Rect(inset, inset, size.width - inset, size.height - inset)
-        drawGrass(rect, if (mini) 6 else 10)
+        drawGrass(rect, if (mini) 8 else 12, bg = Color(0xFF07130C))
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(Color.Transparent, Color(0x40000000)),
+                center = rect.center,
+                radius = maxOf(rect.width, rect.height) * 0.72f,
+            ),
+            topLeft = Offset.Zero,
+            size = size,
+        )
+        val alpha = transitionAlpha.value.coerceIn(0f, 1f)
+        val dstOffset = IntOffset(rect.left.roundToInt(), rect.top.roundToInt())
+        val dstSize = IntSize(rect.width.roundToInt(), rect.height.roundToInt())
+        prevHeatmap?.let { old ->
+            val oldAlpha = 1f - alpha
+            if (oldAlpha > 0.01f) {
+                drawImage(
+                    image = old,
+                    srcOffset = IntOffset.Zero,
+                    srcSize = IntSize(old.width, old.height),
+                    dstOffset = dstOffset,
+                    dstSize = dstSize,
+                    alpha = oldAlpha,
+                    filterQuality = FilterQuality.High,
+                )
+            }
+        }
         heatmap?.let {
             drawImage(
                 image = it,
                 srcOffset = IntOffset.Zero,
                 srcSize = IntSize(it.width, it.height),
-                dstOffset = IntOffset(rect.left.roundToInt(), rect.top.roundToInt()),
-                dstSize = IntSize(rect.width.roundToInt(), rect.height.roundToInt()),
+                dstOffset = dstOffset,
+                dstSize = dstSize,
+                alpha = if (prevHeatmap == null && transitionKey == Unit) 1f else alpha,
                 filterQuality = FilterQuality.High,
             )
         }
-        drawPitchMarkings(rect, markings, Color.White.copy(alpha = 0.85f), if (mini) 1f else 2.2f)
-        overlay?.invoke(this, rect)
+        drawPitchMarkings(rect, markings, Color.White.copy(alpha = if (mini) 0.72f else 0.84f), if (mini) 1.0f else 1.65f)
+        if (overlay != null) {
+            if (alpha < 0.999f && transitionKey != Unit) {
+                drawIntoCanvas { canvas ->
+                    val layerPaint = Paint().apply { this.alpha = alpha }
+                    canvas.saveLayer(Rect(0f, 0f, size.width, size.height), layerPaint)
+                    overlay.invoke(this, rect)
+                    canvas.restore()
+                }
+            } else {
+                overlay.invoke(this, rect)
+            }
+        }
+        val cornerPx = cornerRadius.toPx()
+        drawRoundRect(
+            color = Color.White.copy(alpha = 0.14f),
+            topLeft = Offset.Zero,
+            size = size,
+            cornerRadius = CornerRadius(cornerPx, cornerPx),
+            style = Stroke(width = 1f),
+        )
     }
 }
 
-fun DrawScope.drawGrass(rect: Rect, stripes: Int) {
-    drawRect(PP.Background, Offset.Zero, size)
+/** Full-width broadcast intensity spectrum legend bar matching [HeatmapGenerator.SPECTRUM_ARGB]. */
+@Composable
+fun HeatmapLegendBar(
+    modifier: Modifier = Modifier,
+    showLabels: Boolean = true,
+) {
+    val spectrumColors = remember { HeatmapGenerator.SPECTRUM_ARGB.map { Color(it) } }
+    Column(modifier.fillMaxWidth()) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(9.dp)
+                .clip(CircleShape)
+                .background(Brush.horizontalGradient(colors = spectrumColors, tileMode = TileMode.Clamp))
+                .border(0.5.dp, PP.Hairline, CircleShape),
+        )
+        if (showLabels) {
+            Spacer(Modifier.height(5.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("低活跃", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = PP.Muted)
+                Text("热区密度", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = PP.Muted)
+                Text("高活跃", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = PP.Muted)
+            }
+        }
+    }
+}
+
+fun DrawScope.drawGrass(rect: Rect, stripes: Int, bg: Color = PP.Card) {
+    drawRect(bg, Offset.Zero, size)
     val sw = rect.width / stripes
     for (i in 0 until stripes) {
         drawRect(

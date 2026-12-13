@@ -28,11 +28,12 @@ class PitchesViewModel(private val pitchRepository: PitchRepository) : ViewModel
     fun delete(item: PitchItem) {
         viewModelScope.launch {
             try {
-                pitchRepository.delete(item.pitch.id)
-                _messages.send(
-                    if (item.matchCount > 0) "已删除「${item.pitch.name}」，${item.matchCount} 场比赛已重新匹配球场"
-                    else "已删除「${item.pitch.name}」",
-                )
+                val count = pitchRepository.delete(item.pitch.id)
+                _messages.send(when {
+                    count == null -> "请先结束该球场正在计时的比赛"
+                    count > 0 -> "已删除「${item.pitch.name}」及 $count 场比赛"
+                    else -> "已删除「${item.pitch.name}」"
+                })
             } catch (e: Exception) {
                 _messages.send("删除失败：${e.message}")
             }

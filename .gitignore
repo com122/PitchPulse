@@ -5,6 +5,8 @@
 .DS_Store
 /build/
 /app/build/
+/wear/build/
+/PROJECT_MEMORY.md
 /captures
 .externalNativeBuild
 .cxx

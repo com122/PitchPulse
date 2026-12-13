@@ -7,11 +7,14 @@ import com.pitchpulse.app.data.model.MatchStats
 import com.pitchpulse.app.data.model.PitchConfig
 import com.pitchpulse.app.data.model.PlayerPosition
 import com.pitchpulse.app.data.model.SegmentDistance
+import com.pitchpulse.app.domain.algorithm.MatchStatsCalculator
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import com.pitchpulse.app.data.model.AttackSection
+import com.pitchpulse.app.data.model.decodedAttackSections
+import com.pitchpulse.app.data.model.encodedAttackSections
 
 private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-
 fun PitchEntity.toModel() = PitchConfig(
     id = id,
     name = name,
@@ -53,12 +56,24 @@ fun MatchEntity.toStats() = MatchStats(
         .getOrDefault(emptyList()),
     rawPointCount = rawPointCount,
     validPointCount = validPointCount,
+    caloriesKcal = if (caloriesKcal >= 0) {
+        caloriesKcal
+    } else {
+        MatchStatsCalculator.estimateSummaryCalories(
+            avgHr = avgHr,
+            durationMs = effectiveDurationMs,
+            distanceMeters = totalDistanceMeters,
+            highIntensityMeters = highIntensityDistanceMeters,
+        )
+    },
+    avgSpo2 = avgSpo2,
+    minSpo2 = minSpo2,
 )
 
 fun MatchEntity.toRecord(pitch: PitchConfig?) = MatchRecord(
     id = id,
     pitchId = pitchId,
-    pitchName = pitch?.name ?: "未知球场",
+    pitchName = pitch?.name ?: if (pitchId == null) "待定球场" else "未知球场",
     pitchType = pitch?.pitchType ?: 0,
     startTime = startTime,
     endTime = endTime,
@@ -66,6 +81,13 @@ fun MatchEntity.toRecord(pitch: PitchConfig?) = MatchRecord(
     position = position?.let { runCatching { PlayerPosition.valueOf(it) }.getOrNull() },
     stats = toStats(),
     createdAt = createdAt,
+    swapSecondHalf = swapSecondHalf,
+    invertAttackDirection = invertAttackDirection,
+    externalSessionId = externalSessionId,
+    dataOrigin = dataOrigin,
+    liveSessionId = liveSessionId,
+    trackVersion = trackVersion,
+    attackSections = attackSectionsJson.decodedAttackSections(),
 )
 
 fun MatchEntity.withStats(stats: MatchStats) = copy(
@@ -83,17 +105,30 @@ fun MatchEntity.withStats(stats: MatchStats) = copy(
     segmentsJson = json.encodeToString(ListSerializer(SegmentDistance.serializer()), stats.segments),
     rawPointCount = stats.rawPointCount,
     validPointCount = stats.validPointCount,
+    caloriesKcal = stats.caloriesKcal.coerceAtLeast(0),
+    avgSpo2 = stats.avgSpo2,
+    minSpo2 = stats.minSpo2,
 )
+
+fun MatchStats.encodedHrZonesJson(): String = json.encodeToString(HrZoneDurations.serializer(), hrZones)
+
+fun MatchStats.encodedSegmentsJson(): String = json.encodeToString(ListSerializer(SegmentDistance.serializer()), segments)
 
 fun newMatchEntity(
     id: String,
-    pitchId: String,
+    pitchId: String?,
     startTime: Long,
     endTime: Long,
     source: MatchSource,
     position: PlayerPosition?,
     trackFileName: String,
     stats: MatchStats,
+    swapSecondHalf: Boolean = true,
+    invertAttackDirection: Boolean = false,
+    externalSessionId: String? = null,
+    dataOrigin: String? = null,
+    liveSessionId: String? = null,
+    attackSections: List<AttackSection> = emptyList(),
 ) = MatchEntity(
     id = id,
     pitchId = pitchId,
@@ -117,4 +152,14 @@ fun newMatchEntity(
     rawPointCount = 0,
     validPointCount = 0,
     createdAt = System.currentTimeMillis(),
+    swapSecondHalf = swapSecondHalf,
+    invertAttackDirection = invertAttackDirection,
+    caloriesKcal = stats.caloriesKcal.coerceAtLeast(0),
+    avgSpo2 = stats.avgSpo2,
+    minSpo2 = stats.minSpo2,
+    externalSessionId = externalSessionId,
+    dataOrigin = dataOrigin,
+    liveSessionId = liveSessionId,
+    trackVersion = 1,
+    attackSectionsJson = attackSections.encodedAttackSections(),
 ).withStats(stats)

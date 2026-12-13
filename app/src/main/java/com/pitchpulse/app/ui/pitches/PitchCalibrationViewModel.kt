@@ -4,13 +4,17 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.pitchpulse.app.data.local.AppDatabase
 import com.pitchpulse.app.data.model.PitchConfig
+import com.pitchpulse.app.data.model.TrackPoint
 import com.pitchpulse.app.data.repository.PitchRepository
 import com.pitchpulse.app.data.settings.SettingsRepository
 import com.pitchpulse.app.domain.algorithm.CoordTransform
 import com.pitchpulse.app.domain.algorithm.GeoMath
+import com.pitchpulse.app.domain.algorithm.MatchStatsCalculator
 import com.pitchpulse.app.domain.algorithm.PitchCornerSolver
 import com.pitchpulse.app.domain.algorithm.PitchProjector
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,12 +22,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.Locale
 import java.util.UUID
+import kotlin.math.ceil
 
-enum class CalibrationMode(val label: String) { MAP("地图四点标定"), MANUAL("手动参数模式") }
 
 enum class MapLayer(val id: String, val label: String, val gcj02: Boolean) {
     ESRI("esri", "Esri 卫星", false),
@@ -31,7 +35,7 @@ enum class MapLayer(val id: String, val label: String, val gcj02: Boolean) {
     AMAP("amap", "高德卫星", true);
 
     companion object {
-        fun of(id: String) = entries.firstOrNull { it.id == id } ?: ESRI
+        fun of(id: String) = entries.firstOrNull { it.id == id } ?: AMAP
     }
 }
 
@@ -48,23 +52,28 @@ data class CalibrationUiState(
     val bearingDegrees: Float = 0f,
     /** True once the draft rectangle is meaningful (existing pitch or 4 corners solved). */
     val hasGeometry: Boolean = false,
-    val mode: CalibrationMode = CalibrationMode.MAP,
-    val layer: MapLayer = MapLayer.ESRI,
+    val layer: MapLayer = MapLayer.AMAP,
     /** Tapped corner flags in WGS-84 (lat, lng). */
     val corners: List<DoubleArray> = emptyList(),
+    val maxCornerResidualMeters: Float? = null,
+    val skewDegrees: Float? = null,
+    val calibrationWarning: Boolean = false,
     val networkAvailable: Boolean = true,
     val tilesFailing: Boolean = false,
     /** Incremented to ask the map to fit the rectangle. */
     val fitRequest: Int = 0,
-    val latText: String = "",
-    val lngText: String = "",
     val saving: Boolean = false,
+    val isRemarking: Boolean = false,
+    val fromMatch: Boolean = false,
+    val trackPreview: List<CoordTransform.LatLng> = emptyList(),
 )
 
 class PitchCalibrationViewModel(
     private val pitchId: String?,
     private val pitchRepository: PitchRepository,
     private val settingsRepository: SettingsRepository,
+    private val wearBridge: com.pitchpulse.app.data.repository.WearBridge,
+    private val loadMatchTrack: (suspend () -> List<TrackPoint>)? = null,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(CalibrationUiState())
@@ -73,6 +82,9 @@ class PitchCalibrationViewModel(
     private val _events = Channel<String>(Channel.BUFFERED)
     /** "saved" closes the screen; anything else is a message. */
     val events = _events.receiveAsFlow()
+    val watchCalibration = wearBridge.calibration
+
+    private var savedBaseline: CalibrationUiState? = null
 
     init {
         viewModelScope.launch {
@@ -85,35 +97,62 @@ class PitchCalibrationViewModel(
                     lengthMeters = existing.lengthMeters, widthMeters = existing.widthMeters,
                     bearingDegrees = existing.bearingDegrees, hasGeometry = true, layer = layer,
                     fitRequest = 1,
-                )
+                ).also { savedBaseline = it }
             } else {
                 // Start the map where the user's most recent pitch is.
                 val ref = pitchRepository.getAll().firstOrNull()
+                val points = try {
+                    loadMatchTrack?.invoke().orEmpty()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                val route = withContext(Dispatchers.Default) {
+                    MatchStatsCalculator().clean(points).map { CoordTransform.LatLng(it.point.lat, it.point.lng) }
+                }
+                val centerLat = route.map { it.lat }.sorted().let { it.getOrNull(it.size / 2) }
+                val centerLng = route.map { it.lng }.sorted().let { it.getOrNull(it.size / 2) }
+                val stride = ceil(route.size / 800.0).toInt().coerceAtLeast(1)
                 val (l, w) = PitchConfig.defaultSizeFor(7)
                 CalibrationUiState(
                     loaded = true, isNew = true, id = UUID.randomUUID().toString(), name = "",
-                    pitchType = 7, centerLat = ref?.centerLat ?: 22.5431, centerLng = ref?.centerLng ?: 113.9420,
+                    pitchType = 7, centerLat = centerLat ?: ref?.centerLat ?: 22.5431,
+                    centerLng = centerLng ?: ref?.centerLng ?: 113.9420,
                     lengthMeters = l, widthMeters = w, bearingDegrees = 0f, hasGeometry = false, layer = layer,
+                    fromMatch = loadMatchTrack != null,
+                    trackPreview = route.filterIndexed { index, _ -> index % stride == 0 || index == route.lastIndex },
                 )
             }
-            _state.value = s.withCoordText()
+            _state.value = s
         }
     }
 
-    private fun CalibrationUiState.withCoordText() = copy(
-        latText = String.format(Locale.US, "%.6f", centerLat),
-        lngText = String.format(Locale.US, "%.6f", centerLng),
-    )
-
     // ---- Mode / map plumbing ----
 
-    fun setMode(mode: CalibrationMode) = _state.update { it.copy(mode = mode) }
+    fun refreshWatchCalibration() = wearBridge.refresh()
 
-    fun setNetworkAvailable(available: Boolean) = _state.update {
-        // Without network the map can't show imagery: fall back to manual mode.
-        if (!available && it.mode == CalibrationMode.MAP) it.copy(networkAvailable = false, mode = CalibrationMode.MANUAL)
-        else it.copy(networkAvailable = available)
+    fun applyWatchCalibration(): Boolean {
+        val recording = watchCalibration.value ?: return false
+        val corners = if (recording.points.size == 4) {
+            recording.points.map { doubleArrayOf(it.lat, it.lng) }
+        } else {
+            fitCornersFromPerimeter(recording.points.map { GpsSample(it.lat, it.lng, it.acc, it.t) })
+        }
+        if (corners == null) {
+            viewModelScope.launch { _events.send("手表路径没有走出闭合球场，请沿边线重测") }
+            return false
+        }
+        val proposed = solved(_state.value.copy(corners = corners, isRemarking = false))
+        if (proposed.lengthMeters < 15f || proposed.widthMeters < 10f) {
+            viewModelScope.launch { _events.send("手表结果尺寸过小，请在角旗处重测") }
+            return false
+        }
+        _state.value = proposed
+        return true
     }
+
+    fun setNetworkAvailable(available: Boolean) = _state.update { it.copy(networkAvailable = available) }
 
     fun setLayer(layer: MapLayer) {
         _state.update { it.copy(layer = layer, tilesFailing = false) }
@@ -130,9 +169,12 @@ class PitchCalibrationViewModel(
         val wgs = if (MapLayer.of(layerId).gcj02) CoordTransform.gcj02ToWgs84(lat, lng)
         else CoordTransform.LatLng(lat, lng)
         _state.update { s ->
-            if (s.mode != CalibrationMode.MAP) return@update s
             val corners = (if (s.corners.size >= 4) emptyList() else s.corners) + listOf(doubleArrayOf(wgs.lat, wgs.lng))
-            if (corners.size == 4) solved(s.copy(corners = corners)) else s.copy(corners = corners)
+            if (corners.size == 4) {
+                solved(s.copy(corners = corners, isRemarking = false))
+            } else {
+                s.copy(corners = corners, hasGeometry = false)
+            }
         }
     }
 
@@ -146,13 +188,58 @@ class PitchCalibrationViewModel(
             bearingDegrees = sol.bearingDegrees,
             pitchType = PitchConfig.closestType(sol.lengthMeters, sol.widthMeters),
             hasGeometry = true,
+            maxCornerResidualMeters = sol.maxCornerResidualMeters,
+            skewDegrees = sol.skewDegrees,
+            calibrationWarning = sol.hasWarning,
             fitRequest = s.fitRequest + 1,
-        ).withCoordText()
+        )
     }
 
-    fun undoCorner() = _state.update { it.copy(corners = it.corners.dropLast(1)) }
+    fun beginRemark() = _state.update { s ->
+        if (!s.isNew && savedBaseline == null && s.hasGeometry) savedBaseline = s
+        s.copy(
+            corners = emptyList(),
+            hasGeometry = false,
+            isRemarking = !s.isNew && savedBaseline != null,
+            maxCornerResidualMeters = null,
+            skewDegrees = null,
+            calibrationWarning = false,
+        )
+    }
 
-    fun clearCorners() = _state.update { it.copy(corners = emptyList()) }
+    fun cancelRemark() {
+        val base = savedBaseline ?: return
+        _state.update { cur ->
+            base.copy(
+                layer = cur.layer,
+                networkAvailable = cur.networkAvailable,
+                tilesFailing = cur.tilesFailing,
+                isRemarking = false,
+                fitRequest = cur.fitRequest + 1,
+            )
+        }
+    }
+
+    fun undoCorner() = _state.update {
+        val next = it.corners.dropLast(1)
+        it.copy(
+            corners = next,
+            hasGeometry = next.size >= 4 || (!it.isNew && !it.isRemarking && it.hasGeometry && next.isEmpty()),
+            maxCornerResidualMeters = null,
+            skewDegrees = null,
+            calibrationWarning = false,
+        )
+    }
+
+    fun clearCorners() = _state.update {
+        it.copy(
+            corners = emptyList(),
+            hasGeometry = false,
+            maxCornerResidualMeters = null,
+            skewDegrees = null,
+            calibrationWarning = false,
+        )
+    }
 
     /** JSON for `PP.setOverlay`, converted into the display datum of the active layer. */
     fun overlayJson(s: CalibrationUiState): String {
@@ -176,7 +263,7 @@ class PitchCalibrationViewModel(
         return doubleArrayOf(p.lat, p.lng)
     }
 
-    // ---- Parameter editing (both modes) ----
+    // ---- Review and fine adjustment ----
 
     fun setName(name: String) = _state.update { it.copy(name = name.take(40)) }
 
@@ -187,20 +274,10 @@ class PitchCalibrationViewModel(
         } else it.copy(pitchType = type)
     }
 
-    fun setLength(v: Float) = _state.update { it.copy(lengthMeters = v, hasGeometry = it.hasGeometry || it.mode == CalibrationMode.MANUAL) }
-    fun setWidth(v: Float) = _state.update { it.copy(widthMeters = v, hasGeometry = it.hasGeometry || it.mode == CalibrationMode.MANUAL) }
+    fun setLength(v: Float) = _state.update { it.copy(lengthMeters = v) }
+    fun setWidth(v: Float) = _state.update { it.copy(widthMeters = v) }
     fun setBearing(v: Float) = _state.update {
-        it.copy(bearingDegrees = GeoMath.normalizeDegrees(v.toDouble()).toFloat(), hasGeometry = it.hasGeometry || it.mode == CalibrationMode.MANUAL)
-    }
-
-    fun setLatText(t: String) = _state.update { s ->
-        val v = t.toDoubleOrNull()
-        if (v != null && v in -90.0..90.0) s.copy(latText = t, centerLat = v, hasGeometry = true) else s.copy(latText = t)
-    }
-
-    fun setLngText(t: String) = _state.update { s ->
-        val v = t.toDoubleOrNull()
-        if (v != null && v in -180.0..180.0) s.copy(lngText = t, centerLng = v, hasGeometry = true) else s.copy(lngText = t)
+        it.copy(bearingDegrees = GeoMath.normalizeDegrees(v.toDouble()).toFloat())
     }
 
     private fun draft(s: CalibrationUiState) = PitchConfig(
@@ -220,10 +297,11 @@ class PitchCalibrationViewModel(
     fun save() {
         val s = _state.value
         val error = when {
-            s.latText.toDoubleOrNull()?.let { it in -90.0..90.0 } != true -> "纬度格式不正确"
-            s.lngText.toDoubleOrNull()?.let { it in -180.0..180.0 } != true -> "经度格式不正确"
-            s.mode == CalibrationMode.MAP && !s.hasGeometry -> "请先在地图上依次点击 4 个角旗位置"
-            s.lengthMeters < 15f || s.widthMeters < 10f -> "球场尺寸过小"
+            s.centerLat !in -90.0..90.0 -> "纬度格式不正确"
+            s.centerLng !in -180.0..180.0 -> "经度格式不正确"
+            !s.hasGeometry || (s.isNew && s.corners.size < 4) || (s.isRemarking && s.corners.size < 4) ->
+                "请先完成 4 个角旗位置标定"
+            s.lengthMeters < 15f || s.widthMeters < 10f -> "球场尺寸过小（至少 15 × 10 m）"
             else -> null
         }
         if (error != null) {
@@ -233,7 +311,9 @@ class PitchCalibrationViewModel(
         viewModelScope.launch {
             _state.update { it.copy(saving = true) }
             try {
-                pitchRepository.save(draft(s))
+                val pitch = draft(s)
+                pitchRepository.save(pitch)
+                wearBridge.publishPitch(pitch)
                 _events.send(SAVED)
             } catch (e: Exception) {
                 _events.send("保存失败：${e.message}")

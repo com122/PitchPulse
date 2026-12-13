@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import com.pitchpulse.app.data.model.EnhancementSettings
+import com.pitchpulse.app.data.model.HrCalibrationSource
+import com.pitchpulse.app.data.model.ThemeMode
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -23,6 +25,13 @@ class SettingsRepository(private val context: Context) {
         val SPRINT_SPEED = floatPreferencesKey("sprint_speed")
         val SPRINT_MIN_DURATION = floatPreferencesKey("sprint_min_duration")
         val HEATMAP_SIGMA = floatPreferencesKey("heatmap_sigma")
+        val AGE = intPreferencesKey("user_age")
+        val WEIGHT_KG = floatPreferencesKey("user_weight_kg")
+        val IS_MALE = booleanPreferencesKey("user_is_male")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        val MAX_HR_SOURCE = stringPreferencesKey("max_hr_source")
+        val USE_KARVONEN_HRR = booleanPreferencesKey("use_karvonen_hrr")
         val MAP_LAYER = stringPreferencesKey("map_layer")
         val E_TIER_A = booleanPreferencesKey("enh_tier_a")
         val E_TIER_B = booleanPreferencesKey("enh_tier_b")
@@ -68,16 +77,24 @@ class SettingsRepository(private val context: Context) {
     }
 
     val settings: Flow<UserSettings> = context.dataStore.data.map { p ->
+        val age = p[Keys.AGE] ?: UserSettings.DEFAULT_AGE
         UserSettings(
-            maxHr = p[Keys.MAX_HR] ?: UserSettings.DEFAULT_MAX_HR,
+            maxHr = p[Keys.MAX_HR] ?: UserSettings.autoMaxHrForAge(age),
             restingHr = p[Keys.RESTING_HR] ?: UserSettings.DEFAULT_RESTING_HR,
             sprintSpeedMs = p[Keys.SPRINT_SPEED] ?: UserSettings.DEFAULT_SPRINT_SPEED,
             sprintMinDurationSec = p[Keys.SPRINT_MIN_DURATION] ?: UserSettings.DEFAULT_SPRINT_MIN_DURATION,
             heatmapSigma = p[Keys.HEATMAP_SIGMA] ?: UserSettings.DEFAULT_HEATMAP_SIGMA,
+            age = age,
+            weightKg = p[Keys.WEIGHT_KG] ?: UserSettings.DEFAULT_WEIGHT_KG,
+            isMale = p[Keys.IS_MALE] ?: true,
+            themeMode = p[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
+            onboardingCompleted = p[Keys.ONBOARDING_COMPLETED] ?: false,
+            maxHrSource = p[Keys.MAX_HR_SOURCE]?.let { runCatching { HrCalibrationSource.valueOf(it) }.getOrNull() } ?: HrCalibrationSource.ESTIMATED,
+            useKarvonenHrr = p[Keys.USE_KARVONEN_HRR] ?: false,
         )
     }
 
-    val mapLayer: Flow<String> = context.dataStore.data.map { it[Keys.MAP_LAYER] ?: "esri" }
+    val mapLayer: Flow<String> = context.dataStore.data.map { it[Keys.MAP_LAYER] ?: "amap" }
 
     suspend fun current(): UserSettings = settings.first()
 
@@ -88,6 +105,13 @@ class SettingsRepository(private val context: Context) {
             p[Keys.SPRINT_SPEED] = settings.sprintSpeedMs
             p[Keys.SPRINT_MIN_DURATION] = settings.sprintMinDurationSec
             p[Keys.HEATMAP_SIGMA] = settings.heatmapSigma
+            p[Keys.AGE] = settings.age
+            p[Keys.WEIGHT_KG] = settings.weightKg
+            p[Keys.IS_MALE] = settings.isMale
+            p[Keys.THEME_MODE] = settings.themeMode.name
+            p[Keys.ONBOARDING_COMPLETED] = settings.onboardingCompleted
+            p[Keys.MAX_HR_SOURCE] = settings.maxHrSource.name
+            p[Keys.USE_KARVONEN_HRR] = settings.useKarvonenHrr
         }
     }
 

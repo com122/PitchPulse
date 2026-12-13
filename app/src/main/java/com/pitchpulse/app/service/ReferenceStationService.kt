@@ -64,6 +64,10 @@ class ReferenceStationService : Service() {
     @Volatile private var satsVisible = 0
     @Volatile private var meanCn0 = 0f
     private var fixCount = 0
+    private var writeErrors = 0
+    @Volatile private var isPaused = false
+    private var accumulatedMs = 0L
+    private var lastResumedAt = 0L
     @Volatile private var lastFix: ReferenceFix? = null
     private var lastMetaWrite = 0L
 
@@ -128,6 +132,8 @@ class ReferenceStationService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> start(intent)
+            ACTION_PAUSE -> pause()
+            ACTION_RESUME -> resume()
             ACTION_STOP -> stop()
             ACTION_MARK_START -> mark(start = true)
             ACTION_MARK_END -> mark(start = false)
@@ -171,12 +177,22 @@ class ReferenceStationService : Service() {
             startedAt = now, device = "${Build.MANUFACTURER} ${Build.MODEL}", protocol = protocol,
         )
         fixWriter = store.openFixWriter(id)
-        store.writeMetaBlocking(meta!!)
-        fixCount = 0; lastFix = null
+        val initMetaRes = runCatching { store.writeMetaBlocking(meta!!) }
+        if (initMetaRes.isFailure) {
+            runCatching { fixWriter?.close() }
+            fixWriter = null
+            meta = null
+            fail("参考站元数据初始化失败：${initMetaRes.exceptionOrNull()?.message ?: "IO 错误"}")
+            return
+        }
+        fixCount = 0; writeErrors = 0; lastFix = null
+        isPaused = false; accumulatedMs = 0L; lastResumedAt = now
         ReferenceStationController.update {
             RecorderState(
-                recording = true, sessionId = id, pitchName = pitch?.name.orEmpty(),
-                placement = meta!!.placement, knownPoint = meta!!.knownPoint, startedAt = now, protocol = protocol,
+                recording = true, paused = false, sessionId = id, pitchName = pitch?.name.orEmpty(),
+                placement = meta!!.placement, knownPoint = meta!!.knownPoint,
+                startedAt = now, accumulatedMs = 0L, lastResumedAt = now, protocol = protocol,
+                saveState = ReferenceSaveState.IDLE, lastSavedSessionId = null,
             )
         }
 
@@ -186,7 +202,7 @@ class ReferenceStationService : Service() {
         } catch (e: SecurityException) {
             fail("定位权限被拒绝"); return
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val caps = locationManager.gnssCapabilities
             ReferenceStationController.update {
                 it.copy(
@@ -230,6 +246,7 @@ class ReferenceStationService : Service() {
 
     /** Runs on the GNSS handler thread. */
     private fun onFix(loc: Location) {
+        if (isPaused) return
         val writer = fixWriter ?: return
         val fix = ReferenceFix(
             t = loc.time,
@@ -242,14 +259,32 @@ class ReferenceStationService : Service() {
             ts = System.currentTimeMillis(),
             sv = latestSats.ifEmpty { null },
         )
-        runCatching {
+        val writeResult = runCatching {
             writer.write((application as PitchPulseApp).container.referenceFileStore.encodeFix(fix))
             writer.newLine()
+        }
+        if (writeResult.isFailure) {
+            writeErrors++
+            val reason = writeResult.exceptionOrNull()?.message ?: "IO 写入异常"
+            ReferenceStationController.update {
+                it.copy(writeErrors = writeErrors, error = "参考站定位写入失败（第 $writeErrors 次）：$reason")
+            }
+            return
         }
         rawLogger?.onLocation(loc)
         fixCount++
         lastFix = fix
-        if (fixCount % 10 == 0) { runCatching { writer.flush() }; rawLogger?.flush() }
+        if (fixCount % 10 == 0) {
+            val flushRes = runCatching { writer.flush() }
+            if (flushRes.isFailure) {
+                writeErrors++
+                val reason = flushRes.exceptionOrNull()?.message ?: "刷盘异常"
+                ReferenceStationController.update {
+                    it.copy(writeErrors = writeErrors, error = "参考站数据刷盘失败：$reason")
+                }
+            }
+            runCatching { rawLogger?.flush() }
+        }
         setMeta(writeNow = SystemClock.elapsedRealtime() - lastMetaWrite > 30_000) {
             it.copy(firstFixAt = it.firstFixAt ?: fix.t, lastFixAt = fix.t, fixCount = fixCount)
         }
@@ -271,13 +306,39 @@ class ReferenceStationService : Service() {
         }
     }
 
-    private fun setMeta(writeNow: Boolean = true, f: (ReferenceSessionMeta) -> ReferenceSessionMeta) {
-        val m = meta ?: return
+    private fun setMeta(writeNow: Boolean = true, f: (ReferenceSessionMeta) -> ReferenceSessionMeta): Boolean {
+        val m = meta ?: return false
         val next = f(m)
         meta = next
         if (writeNow) {
-            runCatching { (application as PitchPulseApp).container.referenceFileStore.writeMetaBlocking(next) }
+            val res = runCatching {
+                (application as PitchPulseApp).container.referenceFileStore.writeMetaBlocking(next)
+            }
             lastMetaWrite = SystemClock.elapsedRealtime()
+            return res.isSuccess
+        }
+        return true
+    }
+
+    private fun pause() {
+        handler.post {
+            if (isPaused || meta == null) return@post
+            isPaused = true
+            accumulatedMs += (System.currentTimeMillis() - lastResumedAt).coerceAtLeast(0L)
+            ReferenceStationController.update { it.copy(paused = true, accumulatedMs = accumulatedMs) }
+            updateNotification("已暂停录制（场下休息中）")
+        }
+    }
+
+    private fun resume() {
+        handler.post {
+            if (!isPaused || meta == null) return@post
+            isPaused = false
+            lastResumedAt = System.currentTimeMillis()
+            ReferenceStationController.update {
+                it.copy(paused = false, accumulatedMs = accumulatedMs, lastResumedAt = lastResumedAt)
+            }
+            updateNotification("继续录制参考站…")
         }
     }
 
@@ -294,22 +355,54 @@ class ReferenceStationService : Service() {
 
     /** Unregisters callbacks and closes files. Safe to call twice. Runs on the handler thread. */
     private fun finish() {
-        if (meta == null) return
+        val currentMeta = meta ?: return
+        val finishedId = currentMeta.id
+        ReferenceStationController.update { it.copy(saveState = ReferenceSaveState.SAVING) }
         runCatching { locationManager.removeUpdates(locationListener) }
         runCatching { locationManager.unregisterGnssStatusCallback(statusCallback) }
         runCatching { locationManager.unregisterGnssMeasurementsCallback(measurementCallback) }
         runCatching { locationManager.unregisterGnssNavigationMessageCallback(navCallback) }
-        runCatching { fixWriter?.flush(); fixWriter?.close() }
+        val closeRes = runCatching {
+            fixWriter?.flush()
+            fixWriter?.close()
+        }
         fixWriter = null
-        rawLogger?.close()
+        val rawRes = runCatching { rawLogger?.close() }
         rawLogger = null
-        setMeta(writeNow = true) { it.copy(stoppedAt = System.currentTimeMillis(), fixCount = fixCount) }
+        val finalMeta = currentMeta.copy(stoppedAt = System.currentTimeMillis(), fixCount = fixCount)
+        val metaRes = runCatching {
+            (application as PitchPulseApp).container.referenceFileStore.writeMetaBlocking(finalMeta)
+        }
         meta = null
-        ReferenceStationController.update { it.copy(recording = false) }
+        isPaused = false
+        val writeFailed = writeErrors > 0 && fixCount == 0
+        val errMsg = when {
+            metaRes.isFailure -> "元数据保存失败：${metaRes.exceptionOrNull()?.message ?: "IO 错误"}"
+            closeRes.isFailure -> "定位文件落盘失败：${closeRes.exceptionOrNull()?.message ?: "IO 错误"}"
+            rawRes.isFailure -> "原始观测文件关闭异常：${rawRes.exceptionOrNull()?.message ?: "IO 错误"}"
+            writeFailed -> "定位写入全部失败（累计失败 $writeErrors 次）"
+            else -> null
+        }
+        ReferenceStationController.update {
+            it.copy(
+                recording = false,
+                paused = false,
+                saveState = if (errMsg == null) ReferenceSaveState.SAVED else ReferenceSaveState.FAILED,
+                lastSavedSessionId = if (errMsg == null) finishedId else null,
+                error = errMsg,
+            )
+        }
     }
 
     private fun fail(message: String) {
-        ReferenceStationController.update { it.copy(recording = false, error = message) }
+        ReferenceStationController.update {
+            it.copy(
+                recording = false,
+                paused = false,
+                saveState = ReferenceSaveState.FAILED,
+                error = message,
+            )
+        }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -335,7 +428,7 @@ class ReferenceStationService : Service() {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 1, Intent(this, ReferenceStationService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_stat_pitchpulse)
             .setContentTitle("PitchPulse 参考站录制中")
             .setContentText(text)
             .setOngoing(true)
@@ -352,6 +445,8 @@ class ReferenceStationService : Service() {
 
     companion object {
         const val ACTION_START = "com.pitchpulse.app.reference.START"
+        const val ACTION_PAUSE = "com.pitchpulse.app.reference.PAUSE"
+        const val ACTION_RESUME = "com.pitchpulse.app.reference.RESUME"
         const val ACTION_STOP = "com.pitchpulse.app.reference.STOP"
         const val ACTION_MARK_START = "com.pitchpulse.app.reference.MARK_START"
         const val ACTION_MARK_END = "com.pitchpulse.app.reference.MARK_END"

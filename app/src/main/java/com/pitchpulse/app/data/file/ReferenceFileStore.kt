@@ -7,6 +7,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.io.BufferedWriter
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * Reference-station files under `filesDir/refs/`:
@@ -33,12 +37,30 @@ class ReferenceFileStore(filesDir: File) {
     /** Appending writer for live recording. */
     fun openFixWriter(id: String): BufferedWriter = java.io.FileWriter(fixesFile(id), true).buffered()
 
-    /** Atomic meta write (tmp + rename) so a crash never leaves a half-written file. Blocking. */
+    /** Atomic meta write (tmp + fsync + replace) so a crash never leaves a half-written file. Blocking. */
     fun writeMetaBlocking(meta: ReferenceSessionMeta) {
-        val tmp = File(dir, "${meta.id}.meta.json.tmp")
-        tmp.writeText(json.encodeToString(ReferenceSessionMeta.serializer(), meta))
-        if (!tmp.renameTo(metaFile(meta.id))) {
-            metaFile(meta.id).writeText(tmp.readText()); tmp.delete()
+        val target = metaFile(meta.id)
+        val tmp = File(dir, ".${meta.id}.meta.json.tmp")
+        val payload = json.encodeToString(ReferenceSessionMeta.serializer(), meta).toByteArray(Charsets.UTF_8)
+        try {
+            FileOutputStream(tmp).use { fos ->
+                fos.write(payload)
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
         }
     }
 

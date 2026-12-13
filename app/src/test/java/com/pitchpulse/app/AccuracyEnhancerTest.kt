@@ -1,8 +1,13 @@
 package com.pitchpulse.app
 
+import com.pitchpulse.app.data.model.EnhancementSettings
 import com.pitchpulse.app.data.model.RefPlacement
+import com.pitchpulse.app.data.model.TrackPoint
+import com.pitchpulse.app.data.model.UserSettings
+import com.pitchpulse.app.domain.algorithm.AccuracyEnhancer
 import com.pitchpulse.app.domain.algorithm.EnhancementLayer
 import com.pitchpulse.app.domain.algorithm.EvaluationMode
+import com.pitchpulse.app.domain.algorithm.MatchStatsCalculator
 import com.pitchpulse.app.domain.simulation.GnssErrorSimulator
 import com.pitchpulse.app.sim.Scenario
 import org.junit.Assert.assertEquals
@@ -89,5 +94,60 @@ class AccuracyEnhancerTest {
         println("tier D, 6 m bias: ${out.report.tierD!!.reason}; RMSE C=${"%.2f".format(c)} C+D=${"%.2f".format(cd)}")
         assertTrue(out.report.tierD!!.adopted)
         assertTrue(cd < c)
+    }
+
+    @Test
+    fun `gpx points without measured speed avoid zero-velocity collapse`() {
+        val sc = Scenario.match("gpx", 15, GnssErrorSimulator.Model.shared(Random(15)), placement = null)
+        val gpxPoints = sc.watch.map { p ->
+            p.copy(spd = 0f, acc = 10f, spdValid = false, accEstimated = true)
+        }
+        val calc = MatchStatsCalculator()
+        val out = AccuracyEnhancer(EnhancementSettings(), calc).run(gpxPoints, sc.pitch, null)
+        assertEquals("平滑状态速度（无设备速度）", out.report.tierC?.speedSource)
+        assertTrue("moving points must keep non-zero speed", out.clean.count { it.speedMs > 1.0f } > out.clean.size / 3)
+        val stats = calc.analyzeFromClean(gpxPoints, out.clean).stats
+        assertTrue("distance ${stats.totalDistanceMeters} m should not collapse", stats.totalDistanceMeters > 1000f)
+    }
+
+    @Test
+    fun `short or low-coverage reference blocks A_BIAS`() {
+        val sc = Scenario.match("short-ref", 16, GnssErrorSimulator.Model.shared(Random(16)))
+        val fullRef = sc.reference!!
+        val shortFixes = fullRef.fixes.take(60)
+        val shortRef = fullRef.copy(
+            meta = fullRef.meta.copy(
+                fixCount = shortFixes.size,
+                firstFixAt = shortFixes.first().t,
+                lastFixAt = shortFixes.last().t,
+            ),
+            fixes = shortFixes,
+        )
+        val out = AccuracyEnhancer(EnhancementSettings(), MatchStatsCalculator())
+            .run(sc.watch, sc.pitch, shortRef)
+        assertFalse(EnhancementLayer.A_BIAS in out.report.activeLayers)
+    }
+
+    @Test
+    fun `calories via Keytel or di Prampero fallback and paused SpO2 extraction work`() {
+        val sc = Scenario.match("calories-spo2", 21, GnssErrorSimulator.Model.shared(Random(21)), placement = null)
+        val pausedIdx = sc.watch.indexOfFirst { it.p == TrackPoint.PHASE_PAUSED }
+        assertTrue("scenario must contain halftime pause samples", pausedIdx >= 0)
+        val withSpo2 = sc.watch.mapIndexed { i, pt ->
+            when (i) {
+                pausedIdx -> pt.copy(spo2 = 97)
+                pausedIdx + 1 -> pt.copy(spo2 = 99)
+                else -> pt
+            }
+        }
+        val calc = MatchStatsCalculator(MatchStatsCalculator.Config.from(UserSettings(age = 28, weightKg = 72f, isMale = true)))
+        val hrStats = calc.analyze(withSpo2).stats
+        assertTrue("Keytel kcal=${hrStats.caloriesKcal} expected in 500..1600", hrStats.caloriesKcal in 500..1600)
+        assertEquals(98, hrStats.avgSpo2)
+        assertEquals(97, hrStats.minSpo2)
+
+        val noHrPoints = withSpo2.map { it.copy(hr = 0) }
+        val powerStats = calc.analyze(noHrPoints).stats
+        assertTrue("di Prampero kcal=${powerStats.caloriesKcal} expected > 300", powerStats.caloriesKcal > 300)
     }
 }

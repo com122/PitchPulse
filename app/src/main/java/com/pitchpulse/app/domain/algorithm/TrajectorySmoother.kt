@@ -86,12 +86,12 @@ class TrajectorySmoother(private val config: Config = Config()) {
 
     data class Result(val states: List<Smoothed>, val rejected: Int, val resets: Int, val segments: Int)
 
-    /** True when the track carries device speed (≥ 50 % of samples > 0), so spd = 0 means "standing". */
+    /** True when the track carries valid device speed (≥ 50 % of samples valid & > 0). */
     private var hasDeviceSpeed = false
 
     fun smooth(samples: List<EnuSample>): Result {
         if (samples.isEmpty()) return Result(emptyList(), 0, 0, 0)
-        hasDeviceSpeed = samples.count { it.spd > 0.0 } >= samples.size / 2
+        hasDeviceSpeed = samples.count { it.countsAsDeviceSpeed } >= samples.size / 2
         rScale = 1.0
         if (config.adaptiveR && samples.size >= 120) {
             var best = 1.0
@@ -121,10 +121,13 @@ class TrajectorySmoother(private val config: Config = Config()) {
 
         var s = 0
         while (s < samples.size) {
-            // Natural segment: same phase, no gap > maxGap.
+            // Natural segment: same phase, no pause break, no gap > maxGap.
             var e = s
-            while (e + 1 < samples.size && samples[e + 1].phase == samples[s].phase &&
-                samples[e + 1].ta - samples[e].ta in 1..config.maxGapMs) e++
+            while (e + 1 < samples.size &&
+                !samples[e + 1].breakBefore &&
+                samples[e + 1].phase == samples[s].phase &&
+                samples[e + 1].ta - samples[e].ta in 1..config.maxGapMs
+            ) e++
             var from = s
             while (from <= e) {
                 val r = runSegment(samples, from, e)
@@ -156,7 +159,7 @@ class TrajectorySmoother(private val config: Config = Config()) {
         val r0 = sigma(first)
         var x = doubleArrayOf(first.e, first.n, 0.0, 0.0)
         var p = Mat4.diag(r0 * r0, r0 * r0, config.initVelSigma * config.initVelSigma, config.initVelSigma * config.initVelSigma)
-        if (config.useDeviceSpeed && hasDeviceSpeed && first.spd > config.minSpeedForFusion) {
+        if (config.useDeviceSpeed && hasDeviceSpeed && first.hasValidSpeed && first.spd > config.minSpeedForFusion) {
             // Speed known, direction unknown: inflate both velocity variances to the speed scale.
             val v2 = first.spd * first.spd
             p[10] = max(p[10], v2); p[15] = max(p[15], v2)
@@ -165,12 +168,15 @@ class TrajectorySmoother(private val config: Config = Config()) {
 
         var consecutive = 0
         var rejected = 0
+        var highInnovStreak = 0
         var last = 0
         for (k in 1 until n) {
             val smp = samples[from + k]
             val dt = (smp.ta - samples[from + k - 1].ta) / 1000.0
             val f = Mat4.identity().also { it[2] = dt; it[7] = dt }
-            val qm = processNoise(dt, q)
+            // Adaptively relax motion stiffness briefly during sustained high-innovation turns.
+            val stepQ = if (highInnovStreak >= 2) q * 2.2 else q
+            val qm = processNoise(dt, stepQ)
             x = Mat4.mulVec(f, x)
             p = Mat4.add(Mat4.mul(Mat4.mul(f, p), Mat4.transpose(f)), qm)
             fm[k] = f; xp[k] = x.copyOf(); pp[k] = p.copyOf()
@@ -188,6 +194,7 @@ class TrajectorySmoother(private val config: Config = Config()) {
                 rejectedFlags[k] = true
                 rejected++
                 consecutive++
+                highInnovStreak = 0
                 if (consecutive >= config.maxConsecutiveRejects) {
                     // Restart at the first of the rejected run so no data is dropped.
                     val restart = from + k - consecutive + 1
@@ -196,6 +203,7 @@ class TrajectorySmoother(private val config: Config = Config()) {
                 }
             } else {
                 consecutive = 0
+                if (d2 > 4.6) highInnovStreak++ else highInnovStreak = 0
                 nisSum += d2; nisCount++
                 val i00 = s11 / det; val i01 = -s01 / det; val i11 = s00 / det
                 // K = P Hᵀ S⁻¹, H selects the position.
@@ -214,10 +222,8 @@ class TrajectorySmoother(private val config: Config = Config()) {
                 p = Mat4.symmetrize(np)
             }
 
-            // Low Doppler speed: the velocity vector is small in an unknown direction → linear update
-            // z = (0, 0) with per-axis variance spd²/2 + σ². Keeps standing/walking from being
-            // driven by position noise.
-            if (config.useDeviceSpeed && hasDeviceSpeed && smp.spd < config.zeroVelocityBelow) {
+            // Low Doppler speed: only apply zero-velocity constraint when speed is explicitly measured/valid.
+            if (config.useDeviceSpeed && hasDeviceSpeed && smp.hasValidSpeed && smp.spd < config.zeroVelocityBelow) {
                 val rv = smp.spd * smp.spd / 2 + config.speedSigma * config.speedSigma
                 val s22 = p[10] + rv; val s23 = p[11]; val s33 = p[15] + rv
                 val dv = s22 * s33 - s23 * s23
@@ -237,8 +243,8 @@ class TrajectorySmoother(private val config: Config = Config()) {
                 p = Mat4.symmetrize(np)
             }
 
-            // Doppler speed magnitude update (scalar EKF), skipped for implausible values.
-            if (config.useDeviceSpeed && hasDeviceSpeed && smp.spd >= config.zeroVelocityBelow && smp.spd >= config.minSpeedForFusion && smp.spd <= config.maxSpeed) {
+            // Doppler speed magnitude update (scalar EKF), skipped when missing or implausible.
+            if (config.useDeviceSpeed && hasDeviceSpeed && smp.hasValidSpeed && smp.spd >= config.zeroVelocityBelow && smp.spd >= config.minSpeedForFusion && smp.spd <= config.maxSpeed) {
                 val sp = hypot(x[2], x[3])
                 if (sp > config.minSpeedForFusion) {
                     val h2 = x[2] / sp; val h3 = x[3] / sp
@@ -286,7 +292,10 @@ class TrajectorySmoother(private val config: Config = Config()) {
         }
     }
 
-    private fun sigma(s: EnuSample) = max(s.acc * config.accScale, config.minPosSigma) * sqrt(rScale)
+    private fun sigma(s: EnuSample): Double {
+        val baseAcc = if (s.isAccEstimated) max(s.acc, 8.0) else s.acc
+        return max(baseAcc * config.accScale, config.minPosSigma) * sqrt(rScale)
+    }
 
     private fun processNoise(dt: Double, q: Double): DoubleArray {
         val a = q * dt * dt * dt / 3

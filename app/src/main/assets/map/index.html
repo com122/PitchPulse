@@ -5,13 +5,54 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
     <link rel="stylesheet" href="leaflet.css"/>
     <style>
-        html, body, #map { margin: 0; padding: 0; width: 100%; height: 100%; background: #0D1117; }
-        .leaflet-container { background: #0D1117; cursor: crosshair; }
-        .pp-label {
-            background: #10B981; color: #0D1117; border: none; border-radius: 10px;
-            font: bold 12px monospace; padding: 1px 6px; box-shadow: none;
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #000000;
         }
-        .pp-label:before { display: none; }
+        #map {
+            position: fixed;
+            top: 0;
+            right: 0;
+            bottom: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            min-height: 100vh;
+            background: #000000;
+        }
+        .leaflet-container {
+            background: #000000;
+            font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+        }
+        .leaflet-control-attribution {
+            background: rgba(20, 20, 22, 0.72) !important;
+            color: rgba(235, 235, 245, 0.55) !important;
+            font-size: 9px !important;
+            border-radius: 6px !important;
+            margin: 4px !important;
+            padding: 1px 5px !important;
+        }
+        .leaflet-control-attribution a {
+            color: rgba(235, 235, 245, 0.7) !important;
+        }
+        .pp-corner-pin {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 28px;
+            height: 28px;
+            border-radius: 999px;
+            background: #30D158;
+            color: #000000;
+            border: 2.5px solid #FFFFFF;
+            font: 800 12px/1 -apple-system, BlinkMacSystemFont, sans-serif;
+            box-shadow: 0 3px 10px rgba(0, 0, 0, 0.55);
+            box-sizing: border-box;
+        }
     </style>
     <script src="leaflet.js"></script>
 </head>
@@ -20,7 +61,10 @@
 <script>
 (function () {
     var bridge = window.Android || {
-        onReady: function () {}, onMapClick: function () {}, onTileStatus: function () {}
+        onReady: function () {},
+        onMapClick: function () {},
+        onTileStatus: function () {},
+        onCornersMoved: function () {}
     };
 
     var layers = {
@@ -28,18 +72,24 @@
             maxNativeZoom: 19, maxZoom: 21, attribution: 'Esri World Imagery'
         }),
         osm: L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-            maxNativeZoom: 19, maxZoom: 21, attribution: '&copy; OpenStreetMap contributors'
+            maxNativeZoom: 19, maxZoom: 21, attribution: '&copy; OpenStreetMap'
         }),
         amap: L.tileLayer('https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}', {
-            subdomains: '1234', maxNativeZoom: 18, maxZoom: 21, attribution: '高德卫星 (GCJ-02)'
+            subdomains: '1234', maxNativeZoom: 18, maxZoom: 21, attribution: '高德卫星 · GCJ-02'
         })
     };
 
-    var map = L.map('map', { zoomControl: true, attributionControl: true, doubleClickZoom: false })
-        .setView([22.5431, 113.9420], 18);
+    var map = L.map('map', {
+        zoomControl: false,
+        attributionControl: true,
+        doubleClickZoom: false
+    }).setView([22.5431, 113.9420], 18);
+
+    map.attributionControl.setPosition('topleft');
 
     var currentLayerId = null;
     var loaded = 0, errors = 0, reported = null;
+    var tapToAdd = false;
 
     function resetCounters() { loaded = 0; errors = 0; reported = null; }
     function report(ok) {
@@ -62,12 +112,49 @@
     });
 
     var overlay = L.layerGroup().addTo(map);
+    var walkLayer = L.layerGroup().addTo(map);
+    var userLayer = L.layerGroup().addTo(map);
+    var lastRect = null;
+
+    function lerpPt(a, b, t) {
+        return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    }
+
+    function rectPt(r, u, v) {
+        return lerpPt(lerpPt(r[0], r[1], u), lerpPt(r[3], r[2], u), v);
+    }
+
+    function refreshSize() {
+        var el = document.getElementById('map');
+        if (el && (el.clientHeight === 0 || el.clientWidth === 0)) {
+            if (window.innerHeight > 0) el.style.height = window.innerHeight + 'px';
+            if (window.innerWidth > 0) el.style.width = window.innerWidth + 'px';
+        }
+        map.invalidateSize({ animate: false });
+    }
+
+    if (typeof ResizeObserver !== 'undefined') {
+        var ro = new ResizeObserver(function () { refreshSize(); });
+        ro.observe(document.getElementById('map'));
+    }
+    window.addEventListener('resize', refreshSize);
 
     map.on('click', function (e) {
-        bridge.onMapClick(e.latlng.lat, e.latlng.lng, currentLayerId || 'esri');
+        if (!tapToAdd) return;
+        bridge.onMapClick(e.latlng.lat, e.latlng.lng, currentLayerId || 'amap');
     });
 
     window.PP = {
+        invalidate: function () {
+            refreshSize();
+        },
+        setTapToAdd: function (enabled) {
+            tapToAdd = !!enabled;
+        },
+        pickCenter: function () {
+            var c = map.getCenter();
+            bridge.onMapClick(c.lat, c.lng, currentLayerId || 'amap');
+        },
         setLayer: function (id) {
             if (!layers[id] || id === currentLayerId) return;
             if (currentLayerId) map.removeLayer(layers[currentLayerId]);
@@ -75,9 +162,66 @@
             resetCounters();
             layers[id].addTo(map);
             layers[id].bringToBack();
+            setTimeout(refreshSize, 80);
+        },
+        reloadTiles: function () {
+            if (!currentLayerId || !layers[currentLayerId]) return;
+            resetCounters();
+            layers[currentLayerId].redraw();
+            refreshSize();
         },
         setView: function (lat, lng, zoom) {
+            refreshSize();
             map.setView([lat, lng], zoom || map.getZoom());
+        },
+        zoomIn: function () {
+            map.zoomIn();
+        },
+        zoomOut: function () {
+            map.zoomOut();
+        },
+        setUserLocation: function (lat, lng, accMeters) {
+            userLayer.clearLayers();
+            if (lat == null || lng == null) return;
+            var radius = Math.min(Math.max(accMeters || 12, 4), 120);
+            L.circle([lat, lng], {
+                radius: radius,
+                color: '#0A84FF',
+                weight: 1,
+                opacity: 0.45,
+                fillColor: '#0A84FF',
+                fillOpacity: 0.14,
+                interactive: false
+            }).addTo(userLayer);
+            L.circleMarker([lat, lng], {
+                radius: 7,
+                color: '#FFFFFF',
+                weight: 2.5,
+                fillColor: '#0A84FF',
+                fillOpacity: 1,
+                interactive: false
+            }).addTo(userLayer);
+        },
+        setWalkTrack: function (pts) {
+            walkLayer.clearLayers();
+            if (!pts || !pts.length) return;
+            if (pts.length >= 2) {
+                L.polyline(pts, {
+                    color: '#64D2FF', weight: 3.5, opacity: 0.92, interactive: false
+                }).addTo(walkLayer);
+            }
+            if (pts.length >= 3) {
+                L.polyline([pts[pts.length - 1], pts[0]], {
+                    color: 'rgba(100,210,255,0.45)', weight: 2, dashArray: '5 6', interactive: false
+                }).addTo(walkLayer);
+            }
+            L.circleMarker(pts[0], {
+                radius: 6, color: '#FFFFFF', weight: 2, fillColor: '#FFD60A', fillOpacity: 1, interactive: false
+            }).addTo(walkLayer);
+            var head = pts[pts.length - 1];
+            L.circleMarker(head, {
+                radius: 7, color: '#FFFFFF', weight: 2.5, fillColor: '#30D158', fillOpacity: 1, interactive: false
+            }).addTo(walkLayer);
         },
         /**
          * state = { corners: [[lat,lng],...], rect: [[lat,lng] x4] | null, center: [lat,lng] | null }
@@ -87,36 +231,76 @@
             overlay.clearLayers();
             if (!state) return;
             if (state.rect && state.rect.length === 4) {
-                L.polygon(state.rect, {
-                    color: '#10B981', weight: 3, fillColor: '#10B981', fillOpacity: 0.18
-                }).addTo(overlay);
                 var r = state.rect;
-                // Halfway line between the two short sides.
-                var m1 = [(r[0][0] + r[3][0]) / 2, (r[0][1] + r[3][1]) / 2];
-                var m2 = [(r[1][0] + r[2][0]) / 2, (r[1][1] + r[2][1]) / 2];
-                L.polyline([m1, m2], { color: '#10B981', weight: 2, dashArray: '6 6' }).addTo(overlay);
+                L.polygon(r, {
+                    color: '#FFFFFF', weight: 2.2, fillColor: '#30D158', fillOpacity: 0.18, interactive: false
+                }).addTo(overlay);
+                // Halfway line
+                L.polyline([rectPt(r, 0.5, 0), rectPt(r, 0.5, 1)], {
+                    color: 'rgba(255,255,255,0.88)', weight: 1.6, interactive: false
+                }).addTo(overlay);
+                // Center circle
+                var cc = [];
+                for (var k = 0; k < 28; k++) {
+                    var th = (k / 28) * Math.PI * 2;
+                    cc.push(rectPt(r, 0.5 + Math.cos(th) * 0.088, 0.5 + Math.sin(th) * 0.132));
+                }
+                L.polygon(cc, {
+                    color: 'rgba(255,255,255,0.82)', weight: 1.4, fill: false, interactive: false
+                }).addTo(overlay);
+                // Penalty boxes
+                L.polyline([rectPt(r, 0, 0.21), rectPt(r, 0.165, 0.21), rectPt(r, 0.165, 0.79), rectPt(r, 0, 0.79)], {
+                    color: 'rgba(255,255,255,0.82)', weight: 1.4, interactive: false
+                }).addTo(overlay);
+                L.polyline([rectPt(r, 1, 0.21), rectPt(r, 0.835, 0.21), rectPt(r, 0.835, 0.79), rectPt(r, 1, 0.79)], {
+                    color: 'rgba(255,255,255,0.82)', weight: 1.4, interactive: false
+                }).addTo(overlay);
+            }
+            var corners = state.corners || [];
+            if ((!state.rect || state.rect.length !== 4) && corners.length >= 2) {
+                L.polyline(corners, {
+                    color: '#30D158', weight: 2.2, dashArray: '6 5', interactive: false
+                }).addTo(overlay);
+                if (corners.length === 3) {
+                    L.polyline([corners[2], corners[0]], {
+                        color: 'rgba(48,209,88,0.45)', weight: 1.6, dashArray: '4 6', interactive: false
+                    }).addTo(overlay);
+                }
             }
             if (state.center) {
                 L.circleMarker(state.center, {
-                    radius: 5, color: '#FBBF24', weight: 2, fillColor: '#FBBF24', fillOpacity: 1
+                    radius: 4.5, color: '#FFD60A', weight: 2, fillColor: '#FFD60A', fillOpacity: 1, interactive: false
                 }).addTo(overlay);
             }
-            (state.corners || []).forEach(function (c, i) {
-                L.circleMarker(c, {
-                    radius: 7, color: '#FFFFFF', weight: 2, fillColor: '#10B981', fillOpacity: 1
-                }).bindTooltip(String(i + 1), {
-                    permanent: true, direction: 'top', className: 'pp-label', offset: [0, -6]
-                }).addTo(overlay);
+            var markers = [];
+            corners.forEach(function (c, i) {
+                var icon = L.divIcon({
+                    className: 'pp-corner-pin',
+                    html: '<span>' + (i + 1) + '</span>',
+                    iconSize: [28, 28],
+                    iconAnchor: [14, 14]
+                });
+                var m = L.marker(c, { icon: icon, draggable: true }).addTo(overlay);
+                markers.push(m);
+                m.on('dragend', function () {
+                    var updated = markers.map(function (mk) {
+                        var ll = mk.getLatLng();
+                        return [ll.lat, ll.lng];
+                    });
+                    bridge.onCornersMoved(JSON.stringify(updated), currentLayerId || 'amap');
+                });
             });
             lastRect = (state.rect && state.rect.length === 4) ? state.rect : null;
         },
         /** Zooms the map to the current pitch rectangle. */
         fit: function () {
-            if (lastRect) map.fitBounds(L.latLngBounds(lastRect).pad(0.25), { maxZoom: 19 });
+            refreshSize();
+            if (lastRect) map.fitBounds(L.latLngBounds(lastRect).pad(0.28), { maxZoom: 19 });
         }
     };
-    var lastRect = null;
 
+    refreshSize();
+    setTimeout(refreshSize, 150);
     bridge.onReady();
 })();
 </script>

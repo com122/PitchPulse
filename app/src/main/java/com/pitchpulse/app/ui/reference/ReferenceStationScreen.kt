@@ -7,43 +7,45 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.FiberManualRecord
-import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FiberManualRecord
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,28 +54,33 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pitchpulse.app.data.model.KnownPoint
 import com.pitchpulse.app.data.model.PitchConfig
 import com.pitchpulse.app.data.model.RefPlacement
 import com.pitchpulse.app.data.model.ReferenceSessionMeta
-import com.pitchpulse.app.domain.algorithm.PitchMarkings
 import com.pitchpulse.app.service.RecorderState
-import com.pitchpulse.app.ui.components.PitchCanvas
+import com.pitchpulse.app.service.ActiveMatchController
+import com.pitchpulse.app.service.ReferenceSaveState
+import com.pitchpulse.app.service.ReferenceStationController
+import com.pitchpulse.app.ui.components.ApplePillChip
+import com.pitchpulse.app.ui.components.GlassIconButton
+import com.pitchpulse.app.ui.components.HairlineDivider
 import com.pitchpulse.app.ui.components.SectionCard
+import com.pitchpulse.app.ui.components.StatTile
 import com.pitchpulse.app.ui.components.Tag
 import com.pitchpulse.app.ui.theme.NumberStyle
 import com.pitchpulse.app.ui.theme.PP
 import com.pitchpulse.app.util.Formatters
 import kotlinx.coroutines.delay
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReferenceStationScreen(viewModel: ReferenceStationViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -96,187 +103,332 @@ fun ReferenceStationScreen(viewModel: ReferenceStationViewModel, onBack: () -> U
 
     LaunchedEffect(rec.error) { rec.error?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() } }
 
+    LaunchedEffect(rec.saveState, rec.lastSavedSessionId) {
+        if (rec.saveState == ReferenceSaveState.SAVED) {
+            val message = if (ActiveMatchController.state.value.active) {
+                "参考站已保存，比赛仍在计时"
+            } else {
+                "参考站数据已保存"
+            }
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            ReferenceStationController.resetSaveState()
+            onBack()
+        }
+    }
+
     Scaffold(
         containerColor = PP.Background,
-        topBar = {
-            TopAppBar(
-                title = { Text("参考站模式", fontWeight = FontWeight.Bold) },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = PP.Background),
-            )
-        },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
-        Column(
-            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Text(
-                "踢球时把手机静止放在场边（最好放在已标定球场的一个点上），全程录制 GPS。赛后用手机的误差去改正手表轨迹。",
-                style = MaterialTheme.typography.bodySmall, color = PP.Muted,
-            )
-            if (rec.recording) {
-                RecordingCard(rec, onStop = { viewModel.stop(context) }, onMarkStart = { viewModel.markStart(context) }, onMarkEnd = { viewModel.markEnd(context) })
-            } else {
-                SetupCard(
-                    pitches = pitches,
-                    setup = setup,
-                    onPitch = viewModel::setPitch,
-                    onPlacement = viewModel::setPlacement,
-                    onKnownPoint = viewModel::setKnownPoint,
-                    onProtocol = viewModel::setProtocol,
-                    onStart = {
-                        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                        if (granted) viewModel.start(context) else launcher.launch(permissions)
-                    },
-                )
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GlassIconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = PP.Text, modifier = Modifier.size(20.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text("场边参考站", style = MaterialTheme.typography.titleLarge, color = PP.Text)
+                    Text("场边球包静置采集 · 结合球场边界自动消漂移", style = MaterialTheme.typography.labelSmall, color = PP.Muted)
+                }
             }
-            if (setup.protocol || rec.protocol) ProtocolGuide(rec)
-            SessionsCard(sessions, rec.sessionId, viewModel::delete)
-            Spacer(Modifier.height(24.dp))
+
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                if (rec.recording) {
+                    RecordingCard(
+                        rec = rec,
+                        onPause = { viewModel.pause(context) },
+                        onResume = { viewModel.resume(context) },
+                        onMarkStart = { viewModel.markStart(context) },
+                        onMarkEnd = { viewModel.markEnd(context) },
+                        onStop = { viewModel.stop(context) },
+                    )
+                } else {
+                    SetupCard(
+                        pitches = pitches,
+                        setup = setup,
+                        lastSaveError = if (rec.saveState == ReferenceSaveState.FAILED) rec.error else null,
+                        onPitch = viewModel::setPitch,
+                        onPlacement = viewModel::setPlacement,
+                        onKnownPoint = viewModel::setKnownPoint,
+                        onProtocol = viewModel::setProtocol,
+                        onStart = {
+                            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                            if (granted) viewModel.start(context) else launcher.launch(permissions)
+                        },
+                    )
+                }
+                SessionsCard(sessions, rec.sessionId.takeIf { rec.recording }, viewModel::delete)
+                Spacer(Modifier.height(24.dp))
+            }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SetupCard(
     pitches: List<PitchConfig>,
     setup: ReferenceSetup,
+    lastSaveError: String? = null,
     onPitch: (String) -> Unit,
     onPlacement: (RefPlacement) -> Unit,
     onKnownPoint: (KnownPoint) -> Unit,
     onProtocol: (Boolean) -> Unit,
     onStart: () -> Unit,
 ) {
-    SectionCard(title = "开始录制") {
-        Text("球场", style = MaterialTheme.typography.labelLarge)
-        if (pitches.isEmpty()) Text("请先在「球场」页添加并标定球场", color = PP.Red, style = MaterialTheme.typography.bodySmall)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            pitches.forEach { p -> FilterChip(selected = setup.pitchId == p.id, onClick = { onPitch(p.id) }, label = { Text(p.name) }) }
+    SectionCard(
+        title = "开始录制",
+        subtitle = "把手机静置在场边球包旁，或放置在已知球场特征点做绝对校准",
+    ) {
+        if (lastSaveError != null) {
+            Warning(lastSaveError)
+            Spacer(Modifier.height(10.dp))
         }
+        Text("选择关联球场", style = MaterialTheme.typography.labelLarge, color = PP.TextSecondary)
         Spacer(Modifier.height(8.dp))
-        Text("放置方式", style = MaterialTheme.typography.labelLarge)
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            RefPlacement.entries.forEachIndexed { i, p ->
-                SegmentedButton(
-                    selected = setup.placement == p, onClick = { onPlacement(p) },
-                    shape = SegmentedButtonDefaults.itemShape(i, RefPlacement.entries.size),
-                ) { Text(p.label) }
+        if (pitches.isEmpty()) {
+            Text("请先在「球场」页添加并标定球场", color = PP.Red, style = MaterialTheme.typography.bodySmall)
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            pitches.forEach { p ->
+                ApplePillChip(p.name, selected = setup.pitchId == p.id, onClick = { onPitch(p.id) })
             }
         }
-        if (setup.placement == RefPlacement.UNKNOWN_POINT) {
-            Warning("未知点模式只能消除随时间变化的误差，消除不了整体偏移。想让热区对准球场，请把手机放在已知点上。")
-        } else {
+
+        Spacer(Modifier.height(14.dp))
+        Text("摆放位置与校准模式", style = MaterialTheme.typography.labelLarge, color = PP.TextSecondary)
+        Spacer(Modifier.height(8.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            RefPlacement.entries.forEach { mode ->
+                ApplePillChip(
+                    mode.label,
+                    selected = setup.placement == mode,
+                    onClick = { onPlacement(mode) },
+                    accentColor = if (mode == RefPlacement.KNOWN_POINT) PP.Sky else PP.Grass,
+                )
+            }
+        }
+
+        if (setup.placement == RefPlacement.KNOWN_POINT) {
+            Spacer(Modifier.height(12.dp))
+            Text("选择参考点位置", style = MaterialTheme.typography.labelLarge, color = PP.TextSecondary)
             Spacer(Modifier.height(8.dp))
-            Text("已知点（手机放在这个点上，尽量贴地或固定在同一位置）", style = MaterialTheme.typography.labelLarge)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                KnownPoint.entries.forEach { k -> FilterChip(selected = setup.knownPoint == k, onClick = { onKnownPoint(k) }, label = { Text(k.label) }) }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                KnownPoint.entries.forEach { kp ->
+                    ApplePillChip(
+                        kp.label,
+                        selected = setup.knownPoint == kp,
+                        onClick = { onKnownPoint(kp) },
+                        accentColor = PP.Sky,
+                    )
+                }
             }
-            pitches.firstOrNull { it.id == setup.pitchId }?.let { KnownPointDiagram(it, setup.knownPoint) }
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("开启真机精度测试协议", style = MaterialTheme.typography.bodyMedium, color = PP.Text)
+                    Text(
+                        "录制时显示「我出发了 / 我回来了」闭环基准打点按钮",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = PP.Muted,
+                    )
+                }
+                Switch(
+                    checked = setup.protocol,
+                    onCheckedChange = onProtocol,
+                    colors = SwitchDefaults.colors(checkedTrackColor = PP.Cyan, checkedThumbColor = PP.Background),
+                )
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = (if (setup.placement == RefPlacement.KNOWN_POINT) PP.Sky else PP.Grass).copy(alpha = 0.12f),
+        ) {
             Text(
-                "A 侧 = 面朝 2、3 号角旗所在球门时左手边的边线（图中上方）。标定越准，改正越准：已知点的位置来自你的球场标定。",
-                style = MaterialTheme.typography.labelSmall, color = PP.Muted,
+                if (setup.placement == RefPlacement.KNOWN_POINT) {
+                    "已知点绝对校准：将手机静置在选定特征点（${setup.knownPoint.label}），可同时消除时变漂移和系统整体偏移（Tier A）。"
+                } else {
+                    "未知点智能对齐：只需静置在场边记录这段时间的 GPS 漂移曲线；赛后会自动结合标定球场边界消除漂移。"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = PP.TextSecondary,
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
             )
+        }
+
+        Spacer(Modifier.height(16.dp))
+        Button(
+            onClick = onStart,
+            enabled = setup.pitchId != null,
+            modifier = Modifier.fillMaxWidth().height(50.dp),
+            shape = CircleShape,
+            colors = ButtonDefaults.buttonColors(containerColor = PP.Grass, contentColor = PP.OnGrass),
+        ) {
+            Icon(Icons.Rounded.FiberManualRecord, null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("开始录制参考站", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("精度测试模式", style = MaterialTheme.typography.bodyMedium)
-                Text("按地面真值协议跑一圈，得到真实的精度指标", style = MaterialTheme.typography.labelSmall, color = PP.Muted)
-            }
-            Switch(
-                checked = setup.protocol, onCheckedChange = onProtocol,
-                colors = SwitchDefaults.colors(checkedTrackColor = PP.Grass, checkedThumbColor = PP.Background),
-            )
-        }
-        Spacer(Modifier.height(10.dp))
-        Button(
-            onClick = onStart, enabled = setup.pitchId != null, modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = PP.Grass, contentColor = PP.Background),
-        ) {
-            Icon(Icons.Default.FiberManualRecord, null); Text("  开始录制")
-        }
         Text(
-            "录制使用系统 GPS（不依赖 Google 服务），每秒 1 次，可以锁屏。手机支持时还会保存 GNSS 原始观测（GnssLogger 格式）。",
-            style = MaterialTheme.typography.labelSmall, color = PP.Muted, modifier = Modifier.padding(top = 6.dp),
+            "使用系统 GPS 1 Hz 采样（可锁屏放置场边），参考站暂停与停止均独立于比赛计分计时。",
+            style = MaterialTheme.typography.labelSmall,
+            color = PP.Muted,
         )
     }
 }
 
 @Composable
-private fun KnownPointDiagram(pitch: PitchConfig, point: KnownPoint) {
-    val markings = remember(pitch) { PitchMarkings.forPitch(pitch.pitchType, pitch.lengthMeters, pitch.widthMeters) }
-    PitchCanvas(markings, modifier = Modifier.padding(vertical = 8.dp)) { rect ->
-        val c = Offset(rect.left + point.nx.toFloat() * rect.width, rect.top + point.ny.toFloat() * rect.height)
-        drawCircle(PP.Amber, 10f, c)
-        drawCircle(Color.White, 10f, c, style = androidx.compose.ui.graphics.drawscope.Stroke(3f))
-        // Corner numbers 1..4 at (0,0), (1,0), (1,1), (0,1).
-        listOf(0f to 0f, 1f to 0f, 1f to 1f, 0f to 1f).forEach { (x, y) ->
-            drawCircle(PP.Sky, 5f, Offset(rect.left + x * rect.width, rect.top + y * rect.height))
-        }
-    }
-}
-
-@Composable
-private fun RecordingCard(rec: RecorderState, onStop: () -> Unit, onMarkStart: () -> Unit, onMarkEnd: () -> Unit) {
+private fun RecordingCard(
+    rec: RecorderState,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onMarkStart: () -> Unit,
+    onMarkEnd: () -> Unit,
+    onStop: () -> Unit,
+) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(rec.recording) {
-        while (rec.recording) { now = System.currentTimeMillis(); delay(1000) }
-    }
-    SectionCard(title = "录制中 · ${rec.pitchName}") {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.FiberManualRecord, null, tint = PP.Red)
-            Text("  ${Formatters.duration(now - rec.startedAt)}", style = NumberStyle.Large)
+    LaunchedEffect(rec.recording, rec.paused) {
+        now = System.currentTimeMillis()
+        while (rec.recording && !rec.paused) {
+            delay(1000)
+            now = System.currentTimeMillis()
         }
-        Spacer(Modifier.height(6.dp))
-        StatusLine("放置", if (rec.placement == RefPlacement.KNOWN_POINT) "已知点 · ${rec.knownPoint?.label}" else "未知点")
-        StatusLine("已记录定位", "${rec.fixCount}")
-        StatusLine("最新精度", rec.lastFix?.let { "%.1f m".format(it.acc) } ?: "等待首次定位…")
-        StatusLine("卫星（参与定位/可见）", "${rec.satsUsed} / ${rec.satsVisible}")
-        StatusLine("平均 C/N0", if (rec.meanCn0 > 0) "%.1f dB-Hz".format(rec.meanCn0) else "--")
+    }
+    SectionCard(
+        title = if (rec.paused) "已暂停 · 休息中" else "正在录制 · ${rec.pitchName}",
+        trailing = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Tag(
+                    rec.knownPoint?.label ?: rec.placement.label,
+                    if (rec.placement == RefPlacement.KNOWN_POINT) PP.Sky else PP.Muted,
+                )
+                Tag(
+                    if (rec.paused) "暂停" else "录制中",
+                    if (rec.paused) PP.Amber else PP.Grass,
+                )
+            }
+        },
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(12.dp).clip(CircleShape).background(if (rec.paused) PP.Amber else PP.Red))
+            Spacer(Modifier.width(10.dp))
+            Text(
+                Formatters.duration(rec.elapsedMs(now)),
+                style = NumberStyle.Hero.copy(fontSize = 36.sp),
+                color = if (rec.paused) PP.Amber else PP.Text,
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            StatTile("已记录定位", "${rec.fixCount}", "点", Modifier.weight(1f), PP.Grass)
+            StatTile("最新精度", rec.lastFix?.let { "%.1f".format(it.acc) } ?: "--", "m", Modifier.weight(1f), PP.Sky)
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            StatTile("卫星(用/见)", "${rec.satsUsed}/${rec.satsVisible}", "颗", Modifier.weight(1f), PP.Amber)
+            StatTile("平均信噪比", if (rec.meanCn0 > 0) "%.1f".format(rec.meanCn0) else "--", "dB-Hz", Modifier.weight(1f), PP.Cyan)
+        }
+        Spacer(Modifier.height(12.dp))
         StatusLine(
             "GNSS 原始观测",
             when (rec.measurementsSupported) {
                 true -> "支持 · 已记录 ${rec.rawEpochs} 个历元"
                 false -> "本机不支持"
-                null -> "检测中"
+                null -> "检测中…"
             },
         )
-        rec.lastFix?.let { if (it.acc > 10f) Warning("当前精度 > 10 m 的定位不会用于改正。请把手机放在开阔处，远离看台、围网和树。") }
+        rec.lastFix?.let {
+            if (it.acc > 10f) Warning("当前精度 > 10 m，此类点不会用于改正。请把手机放在开阔场边，远离看台顶棚。")
+        }
         if (rec.protocol) {
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onMarkStart, enabled = rec.routeStart == null && rec.fixCount > 0) {
-                    Text(if (rec.routeStart == null) "我出发了" else "已出发 ✓")
-                }
-                OutlinedButton(onClick = onMarkEnd, enabled = rec.routeStart != null && rec.routeEnd == null) {
-                    Text(if (rec.routeEnd == null) "我回来了" else "已返回 ✓")
+            Spacer(Modifier.height(12.dp))
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = PP.Cyan.copy(alpha = 0.10f),
+                border = BorderStroke(0.5.dp, PP.Cyan.copy(alpha = 0.35f)),
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("真机精度测试协议打点", style = MaterialTheme.typography.labelLarge, color = PP.Cyan)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = onMarkStart,
+                            modifier = Modifier.weight(1f),
+                            shape = CircleShape,
+                        ) {
+                            Text(
+                                if (rec.routeStart != null) "出发 ${Formatters.time(rec.routeStart)}" else "我出发了",
+                                color = PP.Text,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onMarkEnd,
+                            modifier = Modifier.weight(1f),
+                            shape = CircleShape,
+                        ) {
+                            Text(
+                                if (rec.routeEnd != null) "返回 ${Formatters.time(rec.routeEnd)}" else "我回来了",
+                                color = PP.Text,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
                 }
             }
         }
-        Spacer(Modifier.height(10.dp))
-        Button(
-            onClick = onStop, modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = PP.Red, contentColor = Color.White),
-        ) { Icon(Icons.Default.Stop, null); Text("  停止并保存") }
-    }
-}
-
-@Composable
-private fun ProtocolGuide(rec: RecorderState) {
-    val steps = listOf(
-        "手机放在已知点上，手表放在手机旁边，一起静止至少 5 分钟（手表开始记录运动）。" to (rec.recording && rec.fixCount >= 300),
-        "点「我出发了」，戴着手表沿四条边线（两条边线 + 两条底线）踩线慢跑一圈。" to (rec.routeStart != null),
-        "沿中线从一侧边线走到另一侧边线。" to false,
-        "在中线两侧各 5 m 处来回横穿中线：每侧停 10 秒，共停 6 次。" to false,
-        "回到手机旁，点「我回来了」，手表和手机并排静止 3 分钟，然后停止录制。" to (rec.routeEnd != null),
-        "把手表轨迹导入 App：复盘页的「精度报告」会显示边线垂距、静止 CEP、分区误判率，以及每层的开/关对比。" to false,
-    )
-    SectionCard(title = "精度测试步骤（地面真值协议）") {
-        steps.forEachIndexed { i, (text, done) ->
-            Row(Modifier.padding(vertical = 3.dp)) {
-                Text("${i + 1}.", style = NumberStyle.Small, color = if (done) PP.Grass else PP.Muted, modifier = Modifier.width(22.dp))
-                Text(text + if (done) "  ✓" else "", style = MaterialTheme.typography.bodySmall, color = if (done) PP.Grass else PP.Text)
+        if (rec.saveState == ReferenceSaveState.FAILED && rec.error != null) {
+            Warning(rec.error)
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(
+                onClick = if (rec.paused) onResume else onPause,
+                enabled = rec.saveState != ReferenceSaveState.SAVING,
+                modifier = Modifier.weight(1f).height(50.dp),
+                shape = CircleShape,
+            ) {
+                Icon(
+                    if (rec.paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                    null,
+                    tint = if (rec.paused) PP.Grass else PP.Amber,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (rec.paused) "继续录制" else "暂停",
+                    color = if (rec.paused) PP.Grass else PP.Amber,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Button(
+                onClick = onStop,
+                enabled = rec.saveState != ReferenceSaveState.SAVING,
+                modifier = Modifier.weight(1f).height(50.dp),
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(containerColor = PP.Red, contentColor = Color.White),
+            ) {
+                Icon(Icons.Rounded.Stop, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (rec.saveState == ReferenceSaveState.SAVING) "正在保存…" else "停止并保存",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }
@@ -286,23 +438,40 @@ private fun ProtocolGuide(rec: RecorderState) {
 private fun SessionsCard(sessions: List<ReferenceSessionMeta>, recordingId: String?, onDelete: (String) -> Unit) {
     SectionCard(title = "已录制的参考站数据") {
         if (sessions.isEmpty()) {
-            Text("还没有录制。生成「手表 + 手机参考站」仿真比赛也会在这里出现一条仿真记录。", style = MaterialTheme.typography.bodySmall, color = PP.Muted)
+            Text(
+                "还没有参考站录制。踢球前点击上方「开始录制参考站」，将手机静置在场边即可。",
+                style = MaterialTheme.typography.bodySmall,
+                color = PP.Muted,
+            )
+            return@SectionCard
         }
-        sessions.forEach { s ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        sessions.forEachIndexed { idx, s ->
+            if (idx > 0) {
+                HairlineDivider(Modifier.padding(vertical = 8.dp))
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("${Formatters.dateTime(s.startedAt)} · ${s.pitchName.ifBlank { "未关联球场" }}", style = MaterialTheme.typography.labelLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 2.dp)) {
-                        Tag(if (s.placement == RefPlacement.KNOWN_POINT) s.knownPoint?.label ?: "已知点" else "未知点")
-                        if (s.protocol) Tag("精度测试", PP.Sky)
+                    Text(
+                        "${Formatters.dateTime(s.startedAt)} · ${s.pitchName.ifBlank { "未关联球场" }}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = PP.Text,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Tag(s.placement.label, PP.Grass)
+                        s.knownPoint?.let { Tag(it.label, PP.Sky) }
+                        if (s.protocol) Tag("精度协议", PP.Cyan)
                         if (s.hasMeasurements) Tag("原始观测", PP.Amber)
                         if (s.simulated) Tag("仿真", PP.Muted)
                     }
+                    Spacer(Modifier.height(4.dp))
                     val dur = if (s.firstFixAt != null && s.lastFixAt != null) Formatters.duration(s.lastFixAt - s.firstFixAt) else "--"
                     Text("${s.fixCount} 个定位 · 时长 $dur", style = NumberStyle.Small, color = PP.Muted)
                 }
                 if (s.id != recordingId) {
-                    IconButton(onClick = { onDelete(s.id) }) { Icon(Icons.Default.Delete, "删除", tint = PP.Muted) }
+                    IconButton(onClick = { onDelete(s.id) }) {
+                        Icon(Icons.Rounded.DeleteOutline, "删除", tint = PP.Muted)
+                    }
                 }
             }
         }
@@ -313,16 +482,18 @@ private fun SessionsCard(sessions: List<ReferenceSessionMeta>, recordingId: Stri
 private fun StatusLine(label: String, value: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = PP.Muted)
-        Text(value, style = NumberStyle.Small)
+        Text(value, style = NumberStyle.Small, color = PP.Text)
     }
 }
 
 @Composable
 private fun Warning(text: String) {
     Surface(
-        shape = RoundedCornerShape(8.dp), color = PP.Amber.copy(alpha = 0.12f), border = BorderStroke(1.dp, PP.Amber.copy(alpha = 0.5f)),
-        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = PP.Amber.copy(alpha = 0.12f),
+        border = BorderStroke(0.5.dp, PP.Amber.copy(alpha = 0.4f)),
+        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
     ) {
-        Text(text, style = MaterialTheme.typography.labelSmall, color = PP.Amber, modifier = Modifier.padding(8.dp))
+        Text(text, style = MaterialTheme.typography.labelSmall, color = PP.Amber, modifier = Modifier.padding(10.dp))
     }
 }
